@@ -1,5 +1,7 @@
-# Builds the desktop app for Windows, macOS and Linux whenever a version tag
-# (e.g. v0.3.0) is pushed, and publishes the zips as a GitHub Release.
+# Builds the desktop app for Windows, macOS and Linux and publishes the zips as
+# a GitHub Release. Start it either by pushing a version tag (e.g. v0.3.0) or
+# from the Actions tab ("Run workflow"), which tags the release for you using
+# the version in app/version.py.
 # The in-app updater looks for exactly these asset names.
 name: Release
 
@@ -7,6 +9,9 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+
+env:
+  TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
 
 permissions:
   contents: write
@@ -20,11 +25,14 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt pytest
       - run: pytest -q
-      - name: Tag matches app version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Work out the release tag
+        id: tag
         run: |
-          v=$(python -c "from app.version import __version__; print(__version__)")
-          test "v$v" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} != app version v$v"; exit 1; }
+          v="v$(python -c "from app.version import __version__; print(__version__)")"
+          if [ -n "$TAG" ] && [ "$TAG" != "$v" ]; then echo "Tag $TAG != app version $v"; exit 1; fi
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
 
   build:
     needs: test
@@ -51,7 +59,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="AstroResearchAssistant-${GITHUB_REF_NAME}-${{ matrix.platform }}.zip"
+          name="AstroResearchAssistant-${{ needs.test.outputs.tag }}-${{ matrix.platform }}.zip"
           cd dist
           if [ "${{ matrix.platform }}" = "windows" ]; then
             7z a -tzip "../$name" AstroResearchAssistant
@@ -66,8 +74,7 @@ jobs:
           path: AstroResearchAssistant-*.zip
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -75,4 +82,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" AstroResearchAssistant-*.zip --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          RELEASE_TAG: ${{ needs.test.outputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" AstroResearchAssistant-*.zip --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$RELEASE_TAG" --generate-notes

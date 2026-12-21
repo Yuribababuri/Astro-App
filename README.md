@@ -63,7 +63,8 @@ Run the tests with `pip install -r requirements-dev.txt && pytest`.
 ## Publishing a new version
 
 1. Bump `__version__` in `app/version.py` (for example to `0.3.0`).
-2. Commit, then tag and push: `git tag v0.3.0 && git push --tags`.
+2. Commit and push, then either push a tag (`git tag v0.3.0 && git push --tags`)
+   or open **Actions → Release → Run workflow**.
 3. The **Release** workflow tests, builds Windows, macOS and Linux zips, and
    publishes them as a GitHub Release. Installed copies pick it up on their next
    start.
