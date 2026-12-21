@@ -341,11 +341,11 @@ DESTINATIONS = {
         "agency": "IAU Minor Planet Center",
         "for": "Astrometry of asteroids, comets and other moving objects",
         "file": "ADES PSV (.psv)",
-        "how": "Upload at the MPC submission page, or email the file as plain text to obs@minorplanetcenter.net. "
-               "You need an MPC observatory code first.",
+        "how": "Send it from here with 'Test with MPC' and then 'Submit to MPC', or upload the file on the MPC "
+               "submission page. The MPC doesn't take ADES files by email. You need an MPC observatory code first.",
         "url": "https://minorplanetcenter.net/submit_psv",
-        "email": "obs@minorplanetcenter.net",
-        "docs": "https://minorplanetcenter.net/iau/info/ADES.html",
+        "email": "",
+        "docs": "https://docs.minorplanetcenter.net/mpc-ops-docs/observations/ades-format/",
     },
     "tns": {
         "agency": "IAU Transient Name Server",

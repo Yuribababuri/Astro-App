@@ -238,7 +238,9 @@ def test_email_with_attachments(client, monkeypatch):
     assert detail["status"] == "submitted" and detail["emails"][0]["recipients"] == "team@example.org"
 
 
-def test_mpc_email_is_body_only(client, monkeypatch):
+def test_mpc_report_goes_by_upload_not_email(client, monkeypatch):
+    import httpx
+    from app import mpc
     import smtplib
     FakeSMTP.sent = []
     monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
@@ -247,13 +249,32 @@ def test_mpc_email_is_body_only(client, monkeypatch):
             "measurers": ["Y"], "telescope_aperture_m": 0.4,
             "observations": [{"designation": "A1", "obs_time": "2026-12-20T03:00:00", "ra": "10", "dec": "10"}]}
     rec = client.post("/api/submissions/mpc", json=form).json()
-    url = f"/api/submissions/{rec['id']}/email"
-    assert client.post(url, json={"to": ["obs@minorplanetcenter.net"], "note": "hi", "confirm": True}).status_code == 400
-    r = client.post(url, json={"to": ["obs@minorplanetcenter.net"], "confirm": True})
-    assert r.status_code == 200, r.text
-    msg = FakeSMTP.sent[-1]
-    assert list(msg.iter_attachments()) == []
-    assert msg.get_content().startswith("# version=2017")
+    # The MPC doesn't take ADES by email, so the app refuses rather than bounce.
+    r = client.post(f"/api/submissions/{rec['id']}/email", json={"to": ["obs@minorplanetcenter.net"], "confirm": True})
+    assert r.status_code == 400 and "doesn't take" in r.text
+    # Sharing with a colleague still works, with the file attached.
+    r = client.post(f"/api/submissions/{rec['id']}/email", json={"to": ["team@example.org"], "confirm": True})
+    assert r.status_code == 200 and r.json()["attachments"] == [rec["filename"]]
+
+    seen = []
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, text="Submission ID: 2026-12-21T22:00:00.000_0000ABCD")
+    real = mpc.upload
+    monkeypatch.setattr(mpc, "upload", lambda *a, **k: real(*a, client=httpx.Client(transport=httpx.MockTransport(handler)), **k))
+    url = f"/api/submissions/{rec['id']}/mpc"
+    r = client.post(url, json={"test": True, "obj_type": "NEOCP"})
+    assert r.status_code == 200 and "Submission ID" in r.json()["reply"]
+    assert str(seen[-1].url) == mpc.TEST_URL
+    body = seen[-1].content.decode()
+    for part in ('name="ack"', 'name="ac2"', "y@example.org", 'name="obj_type"', "NEOCP", 'name="source"', "# version=2017"):
+        assert part in body
+    assert client.get(f"/api/submissions/{rec['id']}").json()["status"] != "submitted"
+    assert client.post(url, json={"test": False}).status_code == 400          # needs confirmation
+    r = client.post(url, json={"test": False, "confirm": True})
+    assert r.status_code == 200 and str(seen[-1].url) == mpc.SUBMIT_URL
+    assert client.get(f"/api/submissions/{rec['id']}").json()["status"] == "submitted"
+    assert client.post(url, json={"test": True, "obj_type": "bogus"}).status_code == 502
 
 
 # ------------------------------------------------------------------ updater

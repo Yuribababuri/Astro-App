@@ -24,8 +24,12 @@ Nothing is sent anywhere until you press **Send** and confirm the recipients.
 Add your mail account under **Settings → Email** (for Gmail or Outlook, create
 an *app password*). The app then sends the submission with the generated file,
 and optionally your FITS files, attached. Your address is set as Reply-To and
-copied. MPC emails contain only the observation file in the body, as their
-mail robot requires.
+copied.
+
+MPC astrometry isn't sent by email: the MPC takes ADES files only by upload.
+**Test with MPC** runs the MPC's checks without sending the batch for
+processing, and **Submit to MPC** (after a confirm) uploads it for real. The
+MPC's reply, including your submission ID, is shown in the app and emailed to you.
 
 Without email set up, **Open in my mail app** starts a message in your usual
 mail program.

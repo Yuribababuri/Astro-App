@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import alerts, blink, emailer, fits_tools, ztf, lookups, research_needs, settings, sources, storage, submissions as sub, updater
+from . import alerts, blink, emailer, fits_tools, mpc, ztf, lookups, research_needs, settings, sources, storage, submissions as sub, updater
 from .version import __version__
 from .paths import resource_dir
 
@@ -453,8 +453,6 @@ class EmailRequest(BaseModel):
 
 
 def _email_body(rec: dict, note: str | None) -> str:
-    if rec["kind"] == "mpc":
-        return rec["content"]
     form = rec["form"]
     d = sub.DESTINATIONS[rec["kind"]]
     name = form.get(SENDER_FIELDS[rec["kind"]], "")
@@ -486,15 +484,9 @@ def email_submission(sid: str, req: EmailRequest):
 
     form = rec["form"]
     ext = rec["filename"].rsplit(".", 1)[-1]
-    if rec["kind"] == "mpc":
-        # The MPC's mail robot parses the message body as the observation file:
-        # send the PSV as plain text with nothing else in the message.
-        if req.fits_ids or req.note:
-            raise HTTPException(400, "The MPC accepts only the observation file in the email body: "
-                                     "remove the note and FITS attachments.")
-        attachments = []
-    else:
-        attachments = [(rec["filename"], rec["content"].encode(), MIME.get(ext, "text/plain"))]
+    if rec["kind"] == "mpc" and any(a.lower().endswith(("@minorplanetcenter.net", "@cfa.harvard.edu")) for a in to):
+        raise HTTPException(400, "The MPC doesn't take ADES files by email. Use 'Test with MPC' and 'Submit to MPC' instead.")
+    attachments = [(rec["filename"], rec["content"].encode(), MIME.get(ext, "text/plain"))]
     if rec["kind"] == "general":
         attachments.append((rec["filename"].rsplit(".", 1)[0] + ".json",
                             json.dumps(form, indent=2, default=str).encode(), "application/json"))
@@ -517,8 +509,43 @@ def email_submission(sid: str, req: EmailRequest):
         raise HTTPException(502, str(exc))
     names = [a[0] for a in attachments] or ["(file in message body)"]
     storage.log_email(sid, to, names)
-    storage.set_status(sid, "submitted")
+    if rec["kind"] != "mpc":  # an MPC report is only submitted once it's uploaded to the MPC
+        storage.set_status(sid, "submitted")
     return {"sent": True, "to": to, "cc": form["contact_email"] if req.cc_self else None, "attachments": names}
+
+
+class MpcUpload(BaseModel):
+    test: bool = True
+    obj_type: str = ""
+    ack: str | None = Field(None, max_length=80)
+    confirm: bool = False
+
+
+@app.get("/api/mpc/object-types")
+def mpc_object_types():
+    return mpc.OBJECT_TYPES
+
+
+@app.post("/api/submissions/{sid}/mpc")
+def upload_to_mpc(sid: str, req: MpcUpload):
+    try:
+        rec = storage.get_submission(sid)
+    except KeyError:
+        raise HTTPException(404, "Unknown submission")
+    if rec["kind"] != "mpc":
+        raise HTTPException(400, "Only MPC astrometry reports can be uploaded to the MPC.")
+    if not req.test and not req.confirm:
+        raise HTTPException(400, "Confirm before submitting to the MPC.")
+    form = rec["form"]
+    ack = (req.ack or rec["title"]).strip() or rec["title"]
+    try:
+        reply = mpc.upload(rec["content"], rec["filename"], ack, form["contact_email"], req.obj_type, test=req.test)
+    except mpc.UploadFailed as exc:
+        raise HTTPException(502, str(exc))
+    if not req.test:
+        storage.log_email(sid, ["MPC upload"], [rec["filename"]])
+        storage.set_status(sid, "submitted")
+    return {"test": req.test, "reply": reply}
 
 
 # ---------------------------------------------------------------- Updates

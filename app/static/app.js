@@ -556,15 +556,64 @@ function submissionView(rec) {
       d.url ? el("a", { class: "button", href: d.url, target: "_blank", rel: "noopener" }, "Open submission page") : null,
       d.docs ? el("a", { href: d.docs, target: "_blank", rel: "noopener" }, "Format documentation") : null,
       el("button", { type: "button", onclick: async () => { await api(`/api/submissions/${rec.id}/status`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: "submitted" }) }); status.textContent = "submitted"; loadSubmissions(); } }, "Mark as submitted")),
+    rec.kind === "mpc" ? mpcPanel(rec, status) : null,
     emailPanel(rec, status),
     el("pre", {}, rec.content));
   return box;
 }
 
+// ADES reports go to the MPC by HTTPS upload; it doesn't take them by email.
+function mpcPanel(rec, statusEl) {
+  const panel = el("details", { class: "email-panel", open: true }, el("summary", {}, "Send to the Minor Planet Center"));
+  const type = el("select", {});
+  api("/api/mpc/object-types").then(types => {
+    for (const [v, label] of Object.entries(types)) type.append(el("option", { value: v }, label));
+  });
+  const ack = el("input", { type: "text", maxlength: 80, value: rec.title.slice(0, 80) });
+  const reply = el("pre", { class: "mpc-reply hidden" });
+  const out = el("p", { class: "muted" }, `The MPC replies by email to ${rec.form.contact_email}. Try 'Test with MPC' first: it runs the MPC's checks without sending the batch for processing.`);
+  const test = el("button", { type: "button" }, "Test with MPC");
+  const submit = el("button", { type: "button", class: "primary" }, "Submit to MPC");
+  let armed = false;
+  const disarm = () => { armed = false; submit.textContent = "Submit to MPC"; };
+
+  async function upload(isTest) {
+    test.disabled = submit.disabled = true;
+    out.textContent = isTest ? "Testing with the MPC…" : "Submitting to the MPC…";
+    try {
+      const res = await api(`/api/submissions/${rec.id}/mpc`, jsonOpts("POST", { test: isTest, obj_type: type.value, ack: ack.value, confirm: !isTest }));
+      out.textContent = isTest ? "Test finished. The MPC replied:" : "Submitted. Keep the MPC's reply below; it holds your submission ID.";
+      fill(reply, res.reply || "(empty reply)");
+      reply.classList.remove("hidden");
+      if (!isTest) { statusEl.textContent = "submitted"; loadSubmissions(); }
+    } catch (err) {
+      out.textContent = err.message;
+    }
+    test.disabled = submit.disabled = false;
+    disarm();
+  }
+  test.addEventListener("click", () => upload(true));
+  submit.addEventListener("click", () => {
+    if (!armed) {
+      armed = true;
+      submit.textContent = "Confirm: submit to the MPC";
+      out.textContent = "A real submission goes into the MPC's processing and can't be withdrawn from here. Confirm to send it.";
+      return;
+    }
+    upload(false);
+  });
+  type.addEventListener("change", disarm);
+  ack.addEventListener("input", disarm);
+  panel.append(
+    el("div", { class: "two" }, el("label", {}, "Object type", type), el("label", {}, "Batch label (shown in the MPC's reply)", ack)),
+    el("div", { class: "row" }, test, submit), out, reply);
+  return panel;
+}
+
 function emailPanel(rec, statusEl) {
   const d = rec.destination, isMpc = rec.kind === "mpc";
   const contact = rec.form.contact_email;
-  const panel = el("details", { class: "email-panel", open: true }, el("summary", {}, "Send by email"));
+  const panel = el("details", { class: "email-panel", open: !isMpc }, el("summary", {}, isMpc ? "Share by email" : "Send by email"));
   const to = el("input", { type: "text", value: d.email || "", placeholder: "agency or colleague addresses, comma separated" });
   const cc = el("input", { type: "checkbox", checked: true });
   const note = el("textarea", { placeholder: "Optional covering note" });
@@ -575,8 +624,9 @@ function emailPanel(rec, statusEl) {
     el("label", {}, "To", to),
     el("label", { class: "inline" }, cc, ` Copy me (${contact}). Replies always go to this address.`));
   if (isMpc) {
-    panel.append(el("p", { class: "muted" }, "The MPC reads the email body as the observation file, so this sends the file alone with no note or attachments."));
-  } else {
+    panel.append(el("p", { class: "muted" }, "For sharing with a colleague or your team. The MPC itself doesn't take ADES files by email; use the buttons above."));
+  }
+  {
     panel.append(el("label", {}, "Note", note), el("div", {}, el("span", { class: "muted" }, "Attach FITS files:"), fitsBox));
     api("/api/fits").then(files => {
       if (!files.length) fitsBox.append(el("span", { class: "muted" }, " none uploaded"));
@@ -591,7 +641,7 @@ function emailPanel(rec, statusEl) {
 
   const recipients = () => to.value.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
   const mailto = () => {
-    const body = isMpc ? rec.content : `${note.value ? note.value + "\n\n" : ""}Please find attached: ${rec.title}. Download the file from the app and attach it before sending.\n\nContact: ${contact}`;
+    const body = `${note.value ? note.value + "\n\n" : ""}Please find attached: ${rec.title}. Download the file from the app and attach it before sending.\n\nContact: ${contact}`;
     const q = new URLSearchParams({ subject: `${rec.kind.toUpperCase()} submission: ${rec.title}`, body, ...(cc.checked ? { cc: contact } : {}) });
     return `mailto:${recipients().join(",")}?${q.toString().replace(/\+/g, "%20")}`;
   };
@@ -613,11 +663,11 @@ function emailPanel(rec, statusEl) {
     try {
       const res = await api(`/api/submissions/${rec.id}/email`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ to: r, cc_self: cc.checked, note: isMpc ? null : (note.value || null), confirm: true,
+        body: JSON.stringify({ to: r, cc_self: cc.checked, note: note.value || null, confirm: true,
           fits_ids: $$("input:checked", fitsBox).map(i => i.value) }),
       });
       out.textContent = `Sent to ${res.to.join(", ")} with ${res.attachments.join(", ")}.`;
-      statusEl.textContent = "submitted";
+      if (!isMpc) statusEl.textContent = "submitted";
       loadSubmissions();
     } catch (err) {
       out.textContent = err.message;

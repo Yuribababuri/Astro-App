@@ -333,3 +333,5 @@ button.mini { padding: 2px 8px; font-size: 11px; margin-left: 6px; }
 input[type=color] { width: 44px; height: 32px; padding: 2px; cursor: pointer; }
 input[type=range].glass { flex: 1; accent-color: var(--accent); padding: 0; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.mpc-reply { max-height: 260px; overflow: auto; white-space: pre-wrap; }
