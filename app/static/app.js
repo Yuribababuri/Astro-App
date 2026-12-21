@@ -32,6 +32,16 @@ async function api(path, opts = {}) {
 // replaceChildren() would print "null" for skipped optional parts, so drop them first.
 const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
 let toastTimer;
+// Any script error is shown and written to the app's log file, so problems
+// on someone else's PC can be diagnosed.
+function reportError(err) {
+  const msg = String((err && (err.stack || err.message)) || err);
+  console.error(msg);
+  fetch("/api/client-error", jsonOpts("POST", { message: msg.slice(0, 4000) })).catch(() => {});
+}
+addEventListener("error", e => { reportError(e.error || e.message); toast(`Something went wrong: ${e.message}`); });
+addEventListener("unhandledrejection", e => { reportError(e.reason); toast(`Something went wrong: ${(e.reason && e.reason.message) || e.reason}`); });
+
 function toast(text) {
   const t = $("#toast");
   t.textContent = text;
@@ -693,6 +703,15 @@ function needTable(feed, data) {
 }
 
 async function loadNeeds() {
+  try { await buildNeeds(); }
+  catch (err) {
+    needsLoaded = false;
+    fill($("#needs-list"), el("p", { class: "error-text" }, `Couldn't show this page: ${err.message}`));
+    reportError(err);
+  }
+}
+
+async function buildNeeds() {
   needsLoaded = true;
   const host = $("#needs-list");
   let feeds;

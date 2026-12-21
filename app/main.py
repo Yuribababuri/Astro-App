@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import logging
 import secrets
 import threading
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import alerts, blink, emailer, fits_tools, ztf, lookups, research_needs, settings, sources, storage, submissions as sub, updater
 from .version import __version__
@@ -399,6 +400,16 @@ def update_status(sid: str, body: StatusUpdate):
 
 SENDER_FIELDS = {"mpc": "submitter_name", "tns": "reporter", "aavso": "observer_name", "general": "reporter_name"}
 MIME = {"psv": "text/plain", "txt": "text/plain", "md": "text/markdown", "json": "application/json"}
+
+
+class ClientError(BaseModel):
+    message: str = Field(max_length=4000)
+
+
+@app.post("/api/client-error")
+def client_error(body: ClientError):
+    logging.getLogger("astro.ui").error("Window error: %s", body.message)
+    return {"ok": True}
 
 
 @app.get("/api/config")
