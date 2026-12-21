@@ -790,9 +790,23 @@ function showFrame(i) {
   const f = blinkState.frames[blinkState.index];
   $("#bp-img").src = frameUrl(blinkState.index, $("#bp-diff").checked);
   $("#bp-slider").value = blinkState.index;
+  sizeBlinkImage();
   fill($("#bp-label"), `${blinkState.index + 1}/${n}`, el("span", {}, ` · ${f.time ? f.time.replace("T", " ").slice(0, 19) : "no time"} · `), f.name);
   drawMarks();
 }
+
+// Small cutouts are only ~60 pixels across, so scale the frame up to fill
+// the player (keeping its shape) instead of showing it at its tiny native size.
+function sizeBlinkImage() {
+  const img = $("#bp-img"), wrap = $("#bp-wrap");
+  if (!blinkState.shape || $("#blink-player").classList.contains("hidden")) return;
+  const [ny, nx] = blinkState.shape;
+  const availW = wrap.parentElement.clientWidth - 4, availH = Math.max(320, innerHeight * 0.68);
+  const scale = Math.min(availW / nx, availH / ny);
+  img.style.width = `${Math.floor(nx * scale)}px`;
+  img.style.height = `${Math.floor(ny * scale)}px`;
+}
+addEventListener("resize", sizeBlinkImage);
 
 function setPlaying(on) {
   blinkState.playing = on;
@@ -949,7 +963,7 @@ async function openAlert(survey, oid) {
     prev.addEventListener("click", () => { i = Math.max(0, i - 1); show(); });
     next.addEventListener("click", () => { i = Math.min(rows.length - 1, i + 1); show(); });
     const back = el("button", { type: "button" }, "Back to blink");
-    back.addEventListener("click", () => { panel.classList.add("hidden"); $(blinkState.token ? "#blink-player" : "#blink-empty").classList.remove("hidden"); });
+    back.addEventListener("click", () => { panel.classList.add("hidden"); $(blinkState.token ? "#blink-player" : "#blink-empty").classList.remove("hidden"); sizeBlinkImage(); });
     fill(panel, el("div", { class: "player-bar" }, el("h3", {}, `${survey === "ztf" ? "ZTF" : "Rubin"} alert `, copyable(oid)), prev, next, label, back),
       stamps, slider,
       el("p", { class: "muted small" }, "Each detection's new image, the reference image of the same spot, and the difference between them. Step through to see it change over time."));

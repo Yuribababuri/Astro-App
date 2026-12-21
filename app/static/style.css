@@ -309,7 +309,7 @@ button.mini { padding: 2px 8px; font-size: 11px; margin-left: 6px; }
 .player-bar label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 #bp-label { color: var(--muted); }
 #bp-wrap { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; background: #000; border-radius: 8px; overflow: hidden; }
-#bp-img { display: block; max-width: 100%; max-height: 66vh; cursor: crosshair; image-rendering: pixelated; }
+#bp-img { display: block; cursor: crosshair; image-rendering: pixelated; }
 #bp-marks { position: absolute; inset: 0; pointer-events: none; }
 .mark { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1.5px solid rgba(243, 196, 107, 0.6); border-radius: 50%; }
 .mark.current { border-color: var(--warn); box-shadow: 0 0 10px rgba(243, 196, 107, 0.7); }
