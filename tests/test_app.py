@@ -1,0 +1,381 @@
+import io
+import json
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASTRO_DATA_DIR", str(tmp_path))
+    import importlib
+    from app import storage, main
+    importlib.reload(storage)
+    importlib.reload(main)
+    return TestClient(main.app)
+
+
+def make_fits() -> bytes:
+    rng = np.random.default_rng(1)
+    data = rng.normal(100, 5, (200, 300)).astype(np.float32)
+    data[120, 80] = 5000  # a "star" at x=80, y=120
+    h = fits.Header()
+    h.update({
+        "OBJECT": "TEST FIELD", "TELESCOP": "Test 0.4m", "INSTRUME": "TestCam", "DATE-OBS": "2026-12-20T03:00:00",
+        "EXPTIME": 60.0, "FILTER": "R",
+        "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN", "CRVAL1": 83.6331, "CRVAL2": 22.0145,
+        "CRPIX1": 150.5, "CRPIX2": 100.5, "CDELT1": -1 / 3600, "CDELT2": 1 / 3600, "CUNIT1": "deg", "CUNIT2": "deg",
+    })
+    h["HISTORY"] = "synthetic test frame"
+    table = fits.BinTableHDU.from_columns([fits.Column(name="flux", format="E", array=np.arange(5.0))])
+    buf = io.BytesIO()
+    fits.HDUList([fits.PrimaryHDU(data, h), table]).writeto(buf)
+    return buf.getvalue()
+
+
+def test_fits_upload_preview_and_pixel(client):
+    r = client.post("/api/fits", files={"file": ("t.fits", make_fits(), "application/fits")})
+    assert r.status_code == 200, r.text
+    info = r.json()
+    prim, tab = info["hdus"]
+    assert prim["is_image"] and prim["shape"] == [200, 300]
+    assert prim["key_fields"]["OBJECT"] == "TEST FIELD"
+    assert prim["history"] == ["synthetic test frame"]
+    assert abs(prim["wcs"]["center"]["ra"] - 83.6331) < 1e-3
+    assert abs(prim["wcs"]["pixel_scale_arcsec"][0] - 1.0) < 1e-6
+    assert tab["table"]["rows"] == 5
+
+    png = client.get(f"/api/fits/{info['id']}/preview/0?stretch=log")
+    assert png.status_code == 200 and png.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert client.get(f"/api/fits/{info['id']}/preview/1").status_code == 400
+
+    px = client.get(f"/api/fits/{info['id']}/pixel/0", params={"x": 80, "y": 120}).json()
+    assert px["value"] == 5000
+    assert "ra" in px and "dec" in px
+
+    assert client.get("/api/fits").json()[0]["id"] == info["id"]
+
+
+def test_rejects_non_fits(client):
+    r = client.post("/api/fits", files={"file": ("x.fits", b"hello world", "application/fits")})
+    assert r.status_code == 400
+
+
+def test_mpc_psv(client):
+    form = {
+        "observatory_code": "x12", "submitter_name": "Y. Test", "contact_email": "y@example.org", "observers": ["Y. Test"], "measurers": ["Y. Test"],
+        "telescope_aperture_m": 0.4,
+        "observations": [
+            {"designation": "YT0001", "obs_time": "2026-12-20T03:14:15.926", "ra": "05:34:31.94", "dec": "+22:00:52.2",
+             "rms_ra_arcsec": 0.3, "rms_dec_arcsec": 0.3, "mag": 19.42},
+            {"designation": "YT0001", "obs_time": "61394.15", "ra": "83.63", "dec": "22.01"},
+        ],
+    }
+    r = client.post("/api/submissions/mpc", json=form)
+    assert r.status_code == 200, r.text
+    assert r.json()["form"]["contact_email"] == "y@example.org"
+    psv = r.json()["content"]
+    lines = psv.strip().splitlines()
+    assert lines[0] == "# version=2017"
+    assert "! mpcCode X12" in lines
+    assert "! line Contact: y@example.org" in lines
+    head = [c.strip() for c in lines[-3].split("|")]
+    assert head[:3] == ["trkSub", "mode", "stn"]
+    row = [c.strip() for c in lines[-2].split("|")]
+    assert row[head.index("ra")] == "83.633083"
+    assert row[head.index("obsTime")] == "2026-12-20T03:14:15.926Z"
+    assert row[head.index("mag")] == "19.42"
+    # The MJD row converts to an ISO time.
+    row2 = [c.strip() for c in lines[-1].split("|")]
+    assert row2[head.index("obsTime")] == "2026-12-20T03:36:00.000Z"
+
+
+def test_tns_report(client):
+    form = {
+        "reporter": "Y. Test", "contact_email": "y@example.org", "reporting_group": "Test Group", "discovery_data_source": "Test Survey",
+        "internal_name": "YT26a", "ra": "10.5", "dec": "-5.25", "discovery_time": "2026-12-20T03:00:00",
+        "host_name": "NGC 1", "discovery_photometry": {"obs_time": "2026-12-20T03:00:00", "mag": 18.1,
+                                                         "instrument": "TestCam"},
+        "last_non_detection": {"obs_time": "2026-12-18T03:00:00", "limiting_mag": 20.5, "instrument": "TestCam"},
+    }
+    r = client.post("/api/submissions/tns", json=form)
+    assert r.status_code == 200, r.text
+    rep = json.loads(r.json()["content"])["at_report"]["0"]
+    assert rep["ra"]["value"] == "10.500000" and rep["dec"]["value"] == "-5.250000"
+    assert rep["at_type"] == 1
+    assert rep["photometry"]["photometry_group"]["0"]["flux"] == 18.1
+    assert rep["non_detection"]["limiting_flux"] == 20.5
+
+
+def test_aavso_extended(client):
+    form = {"observer_code": "xyz", "observer_name": "Y", "contact_email": "y@example.org", "observations": [
+        {"star_id": "SS CYG", "obs_time": "2460000.5", "magnitude": 11.2, "mag_err": 0.02, "comp_mag": 10.5,
+         "notes": "clear, calm"},
+        {"star_id": "SS CYG", "obs_time": "2023-02-25T00:00:00", "magnitude": 14.0, "fainter_than": True}]}
+    r = client.post("/api/submissions/aavso", json=form)
+    assert r.status_code == 200, r.text
+    lines = r.json()["content"].strip().splitlines()
+    assert "#OBSCODE=XYZ" in lines
+    assert lines[-2].startswith("SS CYG,2460000.50000,11.200,0.020,V,NO,STD,ENSEMBLE,10.500")
+    assert lines[-2].endswith("clear; calm")
+    assert lines[-1].split(",")[2] == "<14.000"
+    assert len(lines[-1].split(",")) == 15
+
+
+def test_general_report_and_status(client):
+    form = {"recipient": "ESA Gaia Science Alerts", "title": "Brightening source", "reporter_name": "Yuri",
+            "contact_email": "me@example.org", "ra": "05:34:31.9", "dec": "+22:00:52", "obs_time": "2026-12-20T03:00",
+            "summary": "Source brightened by 2 mag.", "data_files": ["a.fits"]}
+    r = client.post("/api/submissions/general", json=form)
+    assert r.status_code == 200, r.text
+    rec = r.json()
+    assert rec["content"].startswith("# Brightening source")
+    assert "RA 83.63" in rec["content"] and "- a.fits" in rec["content"]
+    assert client.post(f"/api/submissions/{rec['id']}/status", json={"status": "submitted"}).status_code == 200
+    assert client.post(f"/api/submissions/{rec['id']}/status", json={"status": "bogus"}).status_code == 400
+    lst = client.get("/api/submissions").json()
+    assert lst[0]["status"] == "submitted"
+    dl = client.get(f"/api/submissions/{rec['id']}/download")
+    assert "attachment" in dl.headers["content-disposition"]
+
+
+def test_bad_form_rejected(client):
+    r = client.post("/api/submissions/mpc", json={"observatory_code": "568"})
+    assert r.status_code == 422
+
+
+def test_lookup_errors_are_502(client, monkeypatch):
+    from app import lookups
+
+    def boom(*a):
+        raise lookups.LookupFailed("service down")
+    monkeypatch.setattr(lookups, "simbad_object", boom)
+    r = client.get("/api/lookup/simbad", params={"name": "M31"})
+    assert r.status_code == 502 and "service down" in r.json()["detail"]
+    assert client.get("/api/lookup/simbad").status_code == 400
+    assert client.get("/api/lookup/mast", params={"ra": "nonsense", "dec": "x"}).status_code == 400
+
+
+def test_smallbody_parsing(monkeypatch):
+    from app import lookups
+
+    class Resp:
+        status_code = 200
+        text = ""
+        def json(self):
+            return {"object": {"fullname": "1 Ceres (A801 AA)", "des": "1", "kind": "an", "neo": False, "pha": False,
+                               "orbit_class": {"name": "Main-belt Asteroid"}},
+                    "orbit": {"epoch": "2461000.5", "condition_code": "0", "n_obs_used": 1000,
+                              "elements": [{"name": "e", "value": "0.079", "title": "eccentricity", "units": None}]},
+                    "phys_par": [{"name": "diameter", "value": "939.4", "units": "km", "title": "diameter"}]}
+    monkeypatch.setattr(lookups.httpx, "get", lambda *a, **k: Resp())
+    d = lookups.jpl_small_body("Ceres")
+    assert d["object"]["fullname"].startswith("1 Ceres")
+    assert d["orbit"]["elements"]["e"]["value"] == "0.079"
+    assert d["physical"]["diameter"]["units"] == "km"
+
+
+def test_bad_email_rejected(client):
+    form = {"recipient": "X", "title": "T", "reporter_name": "Y", "contact_email": "not-an-email", "summary": "s"}
+    r = client.post("/api/submissions/general", json=form)
+    assert r.status_code == 422 and "valid email" in r.text
+
+
+class FakeSMTP:
+    sent = []
+
+    def __init__(self, host, port, timeout=None):
+        self.host = host
+
+    def starttls(self, context=None):
+        pass
+
+    def login(self, u, p):
+        self.user = u
+
+    def send_message(self, msg):
+        FakeSMTP.sent.append(msg)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_email_with_attachments(client, monkeypatch):
+    import smtplib
+    FakeSMTP.sent = []
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+
+    up = client.post("/api/fits", files={"file": ("frame.fits", make_fits(), "application/fits")}).json()
+    form = {"recipient": "Team", "title": "Odd source", "reporter_name": "Yuri", "contact_email": "yuri@example.org",
+            "summary": "Something odd."}
+    rec = client.post("/api/submissions/general", json=form).json()
+    body = {"to": ["team@example.org"], "fits_ids": [up["id"]], "note": "Hello", "confirm": True}
+
+    # Not configured: refuses, nothing sent.
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    assert client.get("/api/config").json()["email_enabled"] is False
+    assert client.post(f"/api/submissions/{rec['id']}/email", json=body).status_code == 503
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.org")
+    monkeypatch.setenv("SMTP_USER", "app@example.org")
+    monkeypatch.setenv("SMTP_PASSWORD", "x")
+    assert client.post(f"/api/submissions/{rec['id']}/email", json={**body, "confirm": False}).status_code == 400
+    assert client.post(f"/api/submissions/{rec['id']}/email", json={**body, "to": ["bad"]}).status_code == 400
+    r = client.post(f"/api/submissions/{rec['id']}/email", json=body)
+    assert r.status_code == 200, r.text
+    msg = FakeSMTP.sent[-1]
+    assert msg["To"] == "team@example.org" and msg["Cc"] == "yuri@example.org"
+    assert "yuri@example.org" in msg["Reply-To"]
+    names = [p.get_filename() for p in msg.iter_attachments()]
+    assert names[0].endswith(".md") and names[1].endswith(".json") and names[2] == "frame.fits"
+    assert msg.get_body(("plain",)).get_content().startswith("Hello")
+    detail = client.get(f"/api/submissions/{rec['id']}").json()
+    assert detail["status"] == "submitted" and detail["emails"][0]["recipients"] == "team@example.org"
+
+
+def test_mpc_email_is_body_only(client, monkeypatch):
+    import smtplib
+    FakeSMTP.sent = []
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.org")
+    form = {"observatory_code": "X12", "submitter_name": "Y", "contact_email": "y@example.org", "observers": ["Y"],
+            "measurers": ["Y"], "telescope_aperture_m": 0.4,
+            "observations": [{"designation": "A1", "obs_time": "2026-12-20T03:00:00", "ra": "10", "dec": "10"}]}
+    rec = client.post("/api/submissions/mpc", json=form).json()
+    url = f"/api/submissions/{rec['id']}/email"
+    assert client.post(url, json={"to": ["obs@minorplanetcenter.net"], "note": "hi", "confirm": True}).status_code == 400
+    r = client.post(url, json={"to": ["obs@minorplanetcenter.net"], "confirm": True})
+    assert r.status_code == 200, r.text
+    msg = FakeSMTP.sent[-1]
+    assert list(msg.iter_attachments()) == []
+    assert msg.get_content().startswith("# version=2017")
+
+
+# ------------------------------------------------------------------ updater
+
+def _release(tag, digest=None):
+    return {"tag_name": tag, "name": tag, "body": "Notes", "html_url": "https://github.com/o/r/releases/tag/" + tag,
+            "published_at": "2026-12-21T00:00:00Z",
+            "assets": [{"name": f"AstroResearchAssistant-{tag}-{p}.zip", "size": 10, "digest": digest,
+                        "browser_download_url": f"https://example.invalid/{p}.zip"} for p in ("windows", "macos", "linux")]}
+
+
+class _Resp:
+    def __init__(self, data, code=200):
+        self._d, self.status_code, self.text = data, code, ""
+
+    def json(self):
+        return self._d
+
+
+def test_update_check(client, monkeypatch):
+    from app import updater
+    monkeypatch.setattr(updater.httpx, "get", lambda *a, **k: _Resp(_release("v9.0.0")))
+    assert client.get("/api/update/check").status_code == 502  # no repo configured
+    client.put("/api/settings", json={"update_repo": "owner/repo"})
+    info = client.get("/api/update/check").json()
+    assert info["available"] and info["latest"] == "9.0.0"
+    assert info["asset"]["name"].endswith(f"-{updater.platform_tag()}.zip")
+    assert info["can_install"] is False  # tests run from source
+    assert client.post("/api/update/download").status_code == 400
+
+    monkeypatch.setattr(updater.httpx, "get", lambda *a, **k: _Resp(_release("v0.0.1")))
+    assert client.get("/api/update/check").json()["available"] is False
+    monkeypatch.setattr(updater.httpx, "get", lambda *a, **k: _Resp({}, 404))
+    r = client.get("/api/update/check")
+    assert r.status_code == 502 and "No published releases" in r.json()["detail"]
+
+
+def test_update_download_verifies_checksum(tmp_path, monkeypatch):
+    import hashlib, contextlib, zipfile as zf
+    from app import updater
+    monkeypatch.setenv("ASTRO_DATA_DIR", str(tmp_path))
+    buf = io.BytesIO()
+    with zf.ZipFile(buf, "w") as z:
+        z.writestr("AstroResearchAssistant/AstroResearchAssistant.exe", b"binary")
+    payload = buf.getvalue()
+
+    class Stream:
+        headers = {"content-length": str(len(payload))}
+        def raise_for_status(self): pass
+        def iter_bytes(self, n): yield payload
+
+    monkeypatch.setattr(updater.httpx, "stream", lambda *a, **k: contextlib.nullcontext(Stream()))
+    good = {"asset": {"name": "u-linux.zip", "size": len(payload), "url": "x",
+                      "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}}
+    path = updater.download(good)
+    root = updater.stage(path)
+    assert (root / "AstroResearchAssistant.exe").read_bytes() == b"binary"
+
+    bad = {"asset": {**good["asset"], "digest": "sha256:" + "0" * 64}}
+    with pytest.raises(updater.UpdateError, match="checksum"):
+        updater.download(bad)
+
+
+def test_update_rejects_path_traversal(tmp_path, monkeypatch):
+    import zipfile as zf
+    from app import updater
+    monkeypatch.setenv("ASTRO_DATA_DIR", str(tmp_path))
+    p = tmp_path / "evil.zip"
+    with zf.ZipFile(p, "w") as z:
+        z.writestr("../../escape.txt", b"x")
+    with pytest.raises(updater.UpdateError, match="unsafe"):
+        updater.stage(p)
+
+
+def test_session_token_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASTRO_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ASTRO_TOKEN", "secret-token")
+    import importlib
+    from app import main
+    importlib.reload(main)
+    c = TestClient(main.app, base_url="http://127.0.0.1")
+    assert c.get("/api/config").status_code == 403
+    assert TestClient(main.app, base_url="http://evil.example").get("/?token=secret-token").status_code == 403
+    r = c.get("/?token=secret-token", follow_redirects=False)
+    assert r.status_code == 307 and "astro_session" in r.headers["set-cookie"]
+    c.cookies.set("astro_session", "secret-token")
+    assert c.get("/api/config").status_code == 200
+    monkeypatch.delenv("ASTRO_TOKEN")
+    importlib.reload(main)
+
+
+# ----------------------------------------------------------- research needs
+
+def test_needs_feeds(client, monkeypatch):
+    from app import research_needs as rn
+
+    scout = {"count": "2", "data": [
+        {"objectName": "P21abcd", "neoScore": "40", "phaScore": "0", "rating": "0", "ra": "12:29", "dec": "-11",
+         "Vmag": "20.1", "unc": "3", "nObs": "5", "arc": "0.1", "H": "22", "lastRun": "2026-12-21 10:00"},
+        {"objectName": "C9XYZ12", "neoScore": "100", "phaScore": "10", "rating": "1", "ra": "02:10", "dec": "+5",
+         "Vmag": "19.5", "unc": "40", "nObs": "4", "arc": "0.05", "H": "25", "lastRun": "2026-12-21 11:00"}]}
+    risk = """Last Update: 2026-12-21 08:00 UTC
+Num/des.       Name     | Diameter | VI Max date/time | IP max | PS max | TS | Vel  | Years     | IP cum | PS cum
+                        |   in m   |                  |        |        |    | km/s |           |        |
+2023VD3                 |   14*    | 2034-11-08 17:08 | 2.5E-3 | -2.67  |  0 | 21.0 | 2034-2039 | 2.6E-3 | -2.6
+29075 1950DA            |  1300    | 2880-03-16 23:47 | 2.9E-4 | -0.93  | n/a| 15.0 | 2880-2880 | 2.9E-4 | -0.93
+"""
+
+    class R:
+        def __init__(self, url):
+            self.url = url
+            self.text = risk
+        def raise_for_status(self): pass
+        def json(self): return scout
+
+    monkeypatch.setattr(rn.httpx, "get", lambda url, **k: R(url))
+    feeds = client.get("/api/needs").json()
+    assert {f["id"] for f in feeds} >= {"scout", "esa_risk", "tns", "aavso"}
+    s = client.get("/api/needs/scout").json()["rows"]
+    assert s[0]["designation"] == "C9XYZ12"  # higher impact rating sorts first
+    r = client.get("/api/needs/esa_risk").json()
+    assert r["updated"].startswith("Last Update")
+    assert [x["designation"] for x in r["rows"]] == ["29075 1950DA", "2023VD3"]
+    assert r["rows"][1]["diameter_estimated"] and r["rows"][1]["diameter_m"] == 14
+    assert client.get("/api/needs/tns").status_code == 404

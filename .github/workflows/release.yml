@@ -1,0 +1,78 @@
+# Builds the desktop app for Windows, macOS and Linux whenever a version tag
+# (e.g. v0.3.0) is pushed, and publishes the zips as a GitHub Release.
+# The in-app updater looks for exactly these asset names.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+      - name: Tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v=$(python -c "from app.version import __version__; print(__version__)")
+          test "v$v" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} != app version v$v"; exit 1; }
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, platform: windows }
+          - { os: macos-latest, platform: macos }
+          - { os: ubuntu-22.04, platform: linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Linux window toolkit
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
+          pip install "pywebview[qt]"
+      # No pytest in the build environment: astropy's PyInstaller hook breaks with it.
+      - run: pip install -r requirements.txt pyinstaller
+      - run: pyinstaller astro.spec --noconfirm
+      - name: Package
+        shell: bash
+        run: |
+          name="AstroResearchAssistant-${GITHUB_REF_NAME}-${{ matrix.platform }}.zip"
+          cd dist
+          if [ "${{ matrix.platform }}" = "windows" ]; then
+            7z a -tzip "../$name" AstroResearchAssistant
+          elif [ "${{ matrix.platform }}" = "macos" ]; then
+            ditto -c -k --keepParent AstroResearchAssistant.app "../$name"
+          else
+            zip -qry "../$name" AstroResearchAssistant
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: AstroResearchAssistant-*.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" AstroResearchAssistant-*.zip --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
