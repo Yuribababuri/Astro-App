@@ -274,3 +274,43 @@ td.actions { white-space: nowrap; display: flex; gap: 6px; }
 td.actions button { padding: 3px 10px; font-size: 12px; }
 tr.flag td:first-child { color: var(--warn); font-weight: 600; }
 .small { font-size: 12px; margin: 0 0 8px; }
+
+/* ------------------------------------------------------------------- copy */
+.copyable { display: inline-flex; align-items: center; gap: 6px; }
+.copy-btn { padding: 2px 4px; border: 0; background: none; color: var(--muted); opacity: 0.45; border-radius: 6px; }
+.copy-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.copyable:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+.copy-btn:hover { color: var(--accent); background: rgba(126, 166, 255, 0.12); }
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; z-index: 60;
+  background: var(--panel-solid); border: 1px solid var(--line-hi); padding: 8px 16px; border-radius: 999px; transition: all 0.2s; box-shadow: var(--glow); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+button.mini { padding: 2px 8px; font-size: 11px; margin-left: 6px; }
+
+/* ----------------------------------------------------------------- motion */
+.motion-grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 1100px) { .motion-grid { grid-template-columns: 1fr; } }
+.motion-side { display: flex; flex-direction: column; gap: 14px; }
+.motion-side form, .motion-side > .panel { display: flex; flex-direction: column; gap: 10px; }
+.motion-side .panel > button { align-self: flex-start; }
+.motion-main { display: flex; flex-direction: column; gap: 14px; }
+.frame-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; }
+.frame-list label.check small { font-size: 11px; }
+.player-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.player-bar h3 { margin: 0; }
+.player-bar label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+#bp-label { color: var(--muted); }
+#bp-wrap { position: relative; width: fit-content; max-width: 100%; margin: 0 auto; background: #000; border-radius: 8px; overflow: hidden; }
+#bp-img { display: block; max-width: 100%; max-height: 66vh; cursor: crosshair; image-rendering: pixelated; }
+#bp-marks { position: absolute; inset: 0; pointer-events: none; }
+.mark { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1.5px solid rgba(243, 196, 107, 0.6); border-radius: 50%; }
+.mark.current { border-color: var(--warn); box-shadow: 0 0 10px rgba(243, 196, 107, 0.7); }
+#bp-slider, #alert-panel input[type=range] { width: 100%; margin-top: 10px; accent-color: var(--accent); padding: 0; }
+#measure-panel .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-top: 12px; }
+.stamps { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; }
+.stamps figure { margin: 0; text-align: center; }
+.stamps img { width: 220px; height: 220px; image-rendering: pixelated; border-radius: 8px; background: #000; display: block; }
+.stamps figcaption { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.warn-text { color: var(--warn); }
+.scroll.short { max-height: 300px; }
+.two > label input, .two > label select { min-width: 0; width: 100%; }
+.two > label { min-width: 0; }

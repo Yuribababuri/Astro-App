@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import emailer, fits_tools, lookups, research_needs, settings, sources, storage, submissions as sub, updater
+from . import alerts, blink, emailer, fits_tools, ztf, lookups, research_needs, settings, sources, storage, submissions as sub, updater
 from .version import __version__
 from .paths import resource_dir
 
@@ -108,6 +108,113 @@ def fits_pixel(fid: str, hdu: int, x: float, y: float):
     return fits_tools.pixel_to_world(raw, hdu, x, y)
 
 
+# ------------------------------------------------------------------ Blink
+
+class BlinkRequest(BaseModel):
+    ids: list[str]
+    stretch: str = "asinh"
+
+
+@app.post("/api/blink")
+def blink_start(req: BlinkRequest):
+    if not 2 <= len(req.ids) <= 40:
+        raise HTTPException(400, "Pick between 2 and 40 frames")
+    frames = []
+    for fid in req.ids:
+        name, raw = _fits(fid)
+        frames.append((fid, name, raw))
+    try:
+        return blink.build(frames, req.stretch)
+    except blink.BlinkError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/blink/{token}/{index}.png")
+def blink_frame(token: str, index: int, diff: bool = False):
+    try:
+        return Response(blink.image(token, index, diff), media_type="image/png",
+                        headers={"Cache-Control": "max-age=3600"})
+    except (KeyError, IndexError):
+        raise HTTPException(404, "Blink session expired; start it again")
+
+
+@app.get("/api/blink/{token}/{index}/locate")
+def blink_locate(token: str, index: int, x: float, y: float):
+    try:
+        return blink.locate(token, index, x, y)
+    except (KeyError, IndexError):
+        raise HTTPException(404, "Blink session expired; start it again")
+
+
+# ---------------------------------------------------------- Live alerts
+
+@app.get("/api/alerts/{survey}/near")
+def alerts_near(survey: str, ra: str, dec: str, radius: float = Query(60, gt=0, le=3600)):
+    c = _coord(ra, dec)
+    return _lookup(alerts.objects_near, float(c.ra.deg), float(c.dec.deg), radius, survey)
+
+
+@app.get("/api/alerts/{survey}/{oid}/detections")
+def alert_detections(survey: str, oid: str):
+    return _lookup(alerts.detections, oid, survey)
+
+
+_STAMP_CACHE: dict[tuple, dict] = {}
+
+
+@app.get("/api/alerts/{survey}/{oid}/{det_id}/{kind}.png")
+def alert_stamp(survey: str, oid: str, det_id: str, kind: str):
+    if kind not in ("science", "template", "difference"):
+        raise HTTPException(404, "Unknown stamp type")
+    key = (survey, oid, det_id)
+    if key not in _STAMP_CACHE:
+        if len(_STAMP_CACHE) > 300:
+            _STAMP_CACHE.pop(next(iter(_STAMP_CACHE)))
+        _STAMP_CACHE[key] = _lookup(alerts.stamps_png, oid, det_id, survey)
+    return Response(_STAMP_CACHE[key][kind], media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
+# -------------------------------------------------------------------- ZTF
+
+@app.get("/api/ztf/epochs")
+def ztf_epochs(ra: str, dec: str):
+    c = _coord(ra, dec)
+    eps = _lookup(ztf.epochs, float(c.ra.deg), float(c.dec.deg))
+    return {"count": len(eps), "rows": eps}
+
+
+class ZtfFetch(BaseModel):
+    ra: str
+    dec: str
+    count: int = 6
+    size_arcmin: float = 10.0
+    same_night: bool = True
+
+
+@app.post("/api/ztf/fetch")
+def ztf_fetch(req: ZtfFetch):
+    c = _coord(req.ra, req.dec)
+    ra, dec = float(c.ra.deg), float(c.dec.deg)
+    count = max(2, min(req.count, 20))
+    size = max(1.0, min(req.size_arcmin, 30.0))
+    eps = _lookup(ztf.epochs, ra, dec)
+    if not eps:
+        raise HTTPException(404, "ZTF has no public images of this position (it covers Dec above about -30°).")
+    chosen = ztf.pick_sequence(eps, count, req.same_night)
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(e):
+        raw = ztf.cutout(e, ra, dec, size)
+        name = f"ZTF_{e['filter']}_{e['time'][:19].replace(':', '')}_f{e['field']}.fits"
+        return {"id": storage.save_fits(name, raw), "name": name, "time": e["time"], "filter": e["filter"]}
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            files = list(pool.map(one, chosen))
+    except lookups.LookupFailed as exc:
+        raise HTTPException(502, str(exc))
+    return {"files": files, "available_epochs": len(eps)}
+
+
 # ---------------------------------------------------------------- Lookups
 
 @app.get("/api/resolve")
@@ -158,6 +265,16 @@ def vizier(ra: str, dec: str, radius: float = Query(30, gt=0, le=1800), catalog:
     return _lookup(lookups.vizier_cone, _coord(ra, dec), radius, catalog)
 
 
+@app.get("/api/lookup/alerts_ztf")
+def alerts_ztf(ra: str, dec: str, radius: float = Query(60, gt=0, le=3600)):
+    return alerts_near("ztf", ra, dec, radius)
+
+
+@app.get("/api/lookup/alerts_lsst")
+def alerts_lsst(ra: str, dec: str, radius: float = Query(60, gt=0, le=3600)):
+    return alerts_near("lsst", ra, dec, radius)
+
+
 @app.get("/api/lookup/smallbody")
 def smallbody(designation: str):
     return _lookup(lookups.jpl_small_body, designation)
@@ -168,6 +285,12 @@ def smallbody(designation: str):
 @app.get("/api/needs")
 def needs():
     return research_needs.FEEDS
+
+
+@app.get("/api/needs/scout/{tdes}/ephemeris")
+def scout_ephemeris(tdes: str, hours: int = Query(24, ge=1, le=240), step: int = Query(60, ge=5, le=1440),
+                    obs_code: str = "500"):
+    return _lookup(research_needs.scout_ephemeris, tdes, hours, step, obs_code)
 
 
 @app.get("/api/needs/{feed}")

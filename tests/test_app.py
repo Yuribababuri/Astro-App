@@ -400,3 +400,123 @@ def test_engine_starts_without_console(tmp_path):
     r = subprocess.run([sys.executable, "-c", code], cwd=str(__import__("pathlib").Path(__file__).parents[1]), timeout=60)
     assert r.returncode == 0
     assert (tmp_path / "logs" / "app.log").exists()
+
+
+# -------------------------------------------------------------------- blink
+
+def _frame(t_iso, mover_xy, crpix_shift=0.0, seed=0):
+    rng = np.random.default_rng(seed)
+    ny, nx = 120, 160
+    y, x = np.mgrid[:ny, :nx]
+    img = rng.normal(100, 2, (ny, nx)).astype(np.float32)
+    # fixed stars at fixed sky positions: shift pixel positions with the WCS shift
+    for sx, sy in [(30, 40), (100, 80), (140, 20)]:
+        img += 800 * np.exp(-(((x - sx - crpix_shift) ** 2 + (y - sy) ** 2) / 4))
+    mx, my = mover_xy
+    img += 800 * np.exp(-(((x - mx - crpix_shift) ** 2 + (y - my) ** 2) / 4))
+    h = fits.Header({"DATE-OBS": t_iso, "EXPTIME": 60.0, "CTYPE1": "RA---TAN", "CTYPE2": "DEC--TAN",
+                     "CRVAL1": 150.0, "CRVAL2": 20.0, "CRPIX1": 80.5 + crpix_shift, "CRPIX2": 60.5,
+                     "CDELT1": -1 / 3600, "CDELT2": 1 / 3600})
+    buf = io.BytesIO()
+    fits.PrimaryHDU(img, h).writeto(buf)
+    return buf.getvalue()
+
+
+def test_blink_aligns_and_finds_mover(client):
+    ids = []
+    for i, (t, m, sh) in enumerate([("2026-12-20T03:20:00", (90, 60), 0), ("2026-12-20T03:00:00", (70, 50), 5),
+                                    ("2026-12-20T03:10:00", (80, 55), -3)]):
+        r = client.post("/api/fits", files={"file": (f"f{i}.fits", _frame(t, m, sh, i), "application/fits")})
+        ids.append(r.json()["id"])
+    b = client.post("/api/blink", json={"ids": ids})
+    assert b.status_code == 200, b.text
+    info = b.json()
+    # sorted by time, mid-exposure (+30 s)
+    assert [f["time"] for f in info["frames"]] == ["2026-12-20T03:00:30.000Z", "2026-12-20T03:10:30.000Z",
+                                                  "2026-12-20T03:20:30.000Z"]
+    from app import blink
+    s = blink._SESSIONS[info["token"]]
+    first = s["frames"][0]["norm"]
+    # The grid is the first (03:00) frame's pixels, whose WCS is shifted by 5 px.
+    # A fixed star (100, 80) lands on the same aligned pixel in every frame...
+    for f in s["frames"]:
+        assert f["norm"][80, 105] > 50
+    # ...while the mover is at (70, 50) in the first frame and gone in the last.
+    assert first[50, 75] > 50 and s["frames"][2]["norm"][50, 75] < 10
+    png = client.get(f"/api/blink/{info['token']}/1.png?diff=true")
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    loc = client.get(f"/api/blink/{info['token']}/0/locate", params={"x": 84.5, "y": 59.5}).json()
+    assert abs(loc["ra"] - 150.0) < 1e-3 and abs(loc["dec"] - 20.0) < 1e-3
+    assert loc["time"] == "2026-12-20T03:00:30.000Z"
+    assert client.post("/api/blink", json={"ids": ids[:1]}).status_code == 400
+
+
+def test_ztf_url_and_sequence():
+    from app import ztf
+    e = {"field": 535, "ccdid": 11, "qid": 3, "filter": "zr", "filefracday": "20180411467847", "obsjd": 2458219.967847}
+    assert ztf.image_url(e) == ("https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2018/0411/467847/"
+                                "ztf_20180411467847_000535_zr_c11_o_q3_sciimg.fits")
+    eps = [{"filefracday": f"20250101{n:06d}", "filter": "zg", "obsjd": 2460676.5 + n / 1e6} for n in range(3)]
+    eps += [{"filefracday": f"20250105{n:06d}", "filter": "zr", "obsjd": 2460680.5 + n / 1e6} for n in range(2)]
+    eps.sort(key=lambda x: -x["obsjd"])
+    seq = ztf.pick_sequence(eps, 3, True)
+    assert len(seq) == 3 and all(x["filter"] == "zg" for x in seq) and seq[0]["obsjd"] < seq[-1]["obsjd"]
+    assert len(ztf.pick_sequence(eps, 2, False)) == 2
+
+
+def test_scout_ephemeris(client, monkeypatch):
+    from app import research_needs as rn
+
+    class R:
+        def raise_for_status(self): pass
+        def json(self):
+            return {"eph": [{"time": "2026-12-21 17:00:00", "sigma-pos": "12.5",
+                             "median": {"ra": "150.1", "dec": "20.2", "rate": "3.4", "pa": "120", "vmag": "20.1",
+                                        "elong": "140"}}]}
+    seen = {}
+    monkeypatch.setattr(rn.httpx, "get", lambda url, params=None, **k: seen.update(params or {}) or R())
+    d = client.get("/api/needs/scout/C9XYZ12/ephemeris").json()
+    assert seen["tdes"] == "C9XYZ12" and seen["eph-step"] == "60m"
+    assert d["rows"][0]["ra"] == 150.1 and d["rows"][0]["sigma_arcmin"] == 12.5
+
+
+# --------------------------------------------------------------- live alerts
+
+def test_alerts_ztf(client, monkeypatch):
+    import gzip as gz
+    from app import alerts
+    stamp = io.BytesIO()
+    fits.PrimaryHDU(np.random.default_rng(0).normal(0, 1, (63, 63)).astype(np.float32)).writeto(stamp)
+    stamp_bytes = gz.compress(gz.compress(stamp.getvalue()))
+    calls = []
+
+    class R:
+        status_code = 200
+        text = ""
+        def __init__(self, url, params):
+            self.url, self.params = url, params or {}
+            self.content = stamp_bytes
+        def json(self):
+            if self.url.endswith("/objects"):
+                return {"items": [{"oid": "ZTF26aaaaaaa", "meanra": 150.0, "meandec": 2.0, "firstmjd": 61390.1,
+                                   "lastmjd": 61395.2, "ndet": 4, "class": "SNIa", "probability": 0.8}]}
+            return [{"candid": 3000000000000000001, "mjd": 61395.2, "fid": 2, "magpsf": 18.5, "sigmapsf": 0.05,
+                     "ra": 150.0, "dec": 2.0, "has_stamp": True, "ssnamenr": "null"},
+                    {"candid": 3000000000000000000, "mjd": 61390.1, "fid": 1, "magpsf": 19.5, "sigmapsf": 0.1,
+                     "ra": 150.0, "dec": 2.0, "has_stamp": True, "ssnamenr": None}]
+
+    def fake_get(url, params=None, **k):
+        calls.append((url, params))
+        return R(url, params)
+    monkeypatch.setattr(alerts.httpx, "get", fake_get)
+
+    near = client.get("/api/lookup/alerts_ztf", params={"ra": "150", "dec": "2", "radius": 30}).json()
+    assert near["rows"][0]["oid"] == "ZTF26aaaaaaa" and near["rows"][0]["class"] == "SNIa"
+    assert calls[-1][1]["order_by"] == "lastmjd" and calls[-1][1]["radius"] == 30
+    det = client.get("/api/alerts/ztf/ZTF26aaaaaaa/detections").json()["rows"]
+    assert [d["band"] for d in det] == ["g", "r"]  # oldest first
+    assert det[1]["id"] == "3000000000000000001"  # kept as text: too big for JavaScript numbers
+    png = client.get("/api/alerts/ztf/ZTF26aaaaaaa/3000000000000000001/difference.png")
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert calls[-1][1]["type"] == "difference" and calls[-1][1]["format"] == "fits"
+    assert client.get("/api/alerts/xyz/1/detections").status_code == 502

@@ -53,6 +53,27 @@ def jpl_scout() -> dict:
     return {"source": "NASA/JPL Scout", "rows": rows}
 
 
+def scout_ephemeris(tdes: str, hours: int = 24, step_min: int = 60, obs_code: str = "500") -> dict:
+    """Predicted path of a NEOCP candidate, with JPL's 1-sigma position uncertainty."""
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    stop = now + timedelta(hours=hours)
+    data = _get("https://ssd-api.jpl.nasa.gov/scout.api", tdes=tdes,
+                **{"eph-start": now.strftime("%Y-%m-%dT%H:%M:%S"), "eph-stop": stop.strftime("%Y-%m-%dT%H:%M:%S"),
+                   "eph-step": f"{step_min}m", "obs-code": obs_code}).json()
+    if "eph" not in data:
+        raise LookupFailed(data.get("message") or f"No ephemeris for {tdes}")
+    rows = []
+    for e in data["eph"]:
+        m = e.get("median", {})
+        rows.append({"time": e.get("time"), "ra": _num(m.get("ra")), "dec": _num(m.get("dec")),
+                     "rate_arcsec_min": _num(m.get("rate")), "pa": _num(m.get("pa")), "vmag": _num(m.get("vmag")),
+                     "sigma_arcmin": _num(e.get("sigma-pos")), "elong": _num(m.get("elong")),
+                     "elevation": _num(m.get("el")), "sky": e.get("sun-flag")})
+    return {"source": "NASA/JPL Scout", "designation": tdes, "obs_code": obs_code, "rows": rows}
+
+
 # ---------------------------------------------------- ESA NEOCC risk list
 
 def esa_risk_list() -> dict:

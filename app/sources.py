@@ -33,4 +33,14 @@ AGENCIES = [
     },
 ]
 
+AGENCIES.append({
+    "id": "alerts", "name": "Live alerts", "blurb": "Survey telescopes' new detections, public within minutes (via the ALeRCE broker).",
+    "sources": [
+        {"id": "alerts_ztf", "name": "ZTF alerts", "what": "Zwicky Transient Facility: northern sky every 2 to 3 nights.",
+         "kind": "cone", "url": "https://alerce.online/"},
+        {"id": "alerts_lsst", "name": "Rubin alerts", "what": "Vera C. Rubin Observatory (LSST): deep southern sky survey.",
+         "kind": "cone", "url": "https://alerce.online/"},
+    ],
+})
+
 ALL_SOURCE_IDS = [s["id"] for a in AGENCIES for s in a["sources"]]

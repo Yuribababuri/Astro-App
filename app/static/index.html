@@ -19,6 +19,7 @@
   <nav>
     <button data-tab="observe" class="active"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4z M4 15l5-5 4 4 3-3 4 4" /></svg>Observe</button>
     <button data-tab="needs"><svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.3l6.1-.7z"/></svg>Help wanted</button>
+    <button data-tab="motion"><svg viewBox="0 0 24 24"><circle cx="17" cy="7" r="2.5"/><path d="M3 21c3-1 5-3 7-6M6 18l1.5-1.5M9.5 14.5l1.5-1.5"/><circle cx="12.5" cy="11.5" r="1"/></svg>Motion</button>
     <button data-tab="explore"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>Explore archives</button>
     <button data-tab="submit"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z"/></svg>Submit findings</button>
     <button data-tab="submissions"><svg viewBox="0 0 24 24"><path d="M6 4h12v16H6z M9 9h6 M9 13h6 M9 17h3"/></svg>My submissions</button>
@@ -83,6 +84,71 @@
     <button id="needs-refresh" type="button">Refresh</button>
   </header>
   <div id="needs-list"></div>
+</section>
+
+<!-- =========================================================== Motion -->
+<section id="motion" class="tab">
+  <header class="page-head">
+    <div><h1>Motion</h1><p>Blink frames of the same patch of sky to spot things that move or change. Use your own FITS images or pull public ZTF survey frames.</p></div>
+  </header>
+  <div class="motion-grid">
+    <div class="motion-side">
+      <form id="ztf-form" class="panel">
+        <h3>ZTF survey frames</h3>
+        <p class="muted small">Public images from the Zwicky Transient Facility (NASA/IPAC). The archive runs a few months behind real time.</p>
+        <div class="two">
+          <label class="field">RA<input name="ra" required placeholder="deg or hh:mm:ss"></label>
+          <label class="field">Dec<input name="dec" required placeholder="deg or ±dd:mm:ss"></label>
+        </div>
+        <div class="two">
+          <label class="field">Frames<input name="count" type="number" value="6" min="2" max="20"></label>
+          <label class="field">Size (arcmin)<input name="size" type="number" value="10" min="1" max="30"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="same_night" checked><span>Same night (best for moving objects)</span></label>
+        <button class="primary">Fetch and blink</button>
+        <p class="ztf-status muted small"></p>
+      </form>
+      <div class="panel">
+        <h3>Your frames</h3>
+        <p class="muted small">Tick two or more images of the same field.</p>
+        <div id="frame-list" class="frame-list"></div>
+        <button id="blink-start" type="button" class="primary">Blink selected</button>
+        <p class="blink-status muted small"></p>
+      </div>
+    </div>
+    <div class="motion-main">
+      <div id="track-panel" class="panel hidden"></div>
+      <div id="blink-empty" class="empty">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="18" cy="40" r="3"/><circle cx="32" cy="32" r="3"/><circle cx="46" cy="24" r="3"/><path d="M8 50l48-32" stroke-dasharray="3 5"/></svg>
+        <h2>Nothing to blink yet</h2>
+        <p>Pick frames on the left, or fetch ZTF frames for a position.</p>
+      </div>
+      <div id="blink-player" class="panel hidden">
+        <div class="player-bar">
+          <button id="bp-prev" type="button" title="Previous frame">◀</button>
+          <button id="bp-play" type="button" class="primary" title="Play or pause">Pause</button>
+          <button id="bp-next" type="button" title="Next frame">▶</button>
+          <label>Speed <input id="bp-speed" type="range" min="1" max="10" value="4"></label>
+          <label class="check"><input type="checkbox" id="bp-diff"><span>Difference</span></label>
+          <span id="bp-label" class="mono"></span>
+        </div>
+        <div id="bp-wrap"><img id="bp-img" alt="Blink frame"><div id="bp-marks"></div></div>
+        <input id="bp-slider" type="range" min="0" value="0">
+        <p class="muted small">Click a moving object in each frame to measure it. One mark per frame; click again to move it.</p>
+      </div>
+      <div id="alert-panel" class="panel hidden"></div>
+      <div id="measure-panel" class="panel hidden">
+        <h3>Measured positions</h3>
+        <table id="measure-table" class="data"></table>
+        <div class="row">
+          <label class="field">Designation<input id="measure-desig" placeholder="your temporary ID, e.g. YV0001"></label>
+          <button id="measure-mpc" type="button" class="primary">Send to MPC form</button>
+          <button id="measure-clear" type="button">Clear marks</button>
+        </div>
+        <p id="measure-rate" class="muted small"></p>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- =========================================================== Explore -->
@@ -153,6 +219,7 @@
 </main>
 </div>
 <div id="drop-overlay" class="hidden"><div>Drop FITS file to open</div></div>
+<div id="toast" class="toast"></div>
 
 <template id="tpl-mpc">
 <form class="sub-form" data-kind="mpc">

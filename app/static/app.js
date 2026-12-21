@@ -31,6 +31,34 @@ async function api(path, opts = {}) {
 }
 // replaceChildren() would print "null" for skipped optional parts, so drop them first.
 const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
+let toastTimer;
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 1400);
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = el("textarea", { style: "position:fixed;opacity:0" }, text);
+    document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
+  }
+  toast(`Copied ${text.length > 40 ? text.slice(0, 40) + "…" : text}`);
+}
+
+// A value with a one-click copy button next to it.
+function copyable(text, display) {
+  const btn = el("button", { type: "button", class: "copy-btn", title: `Copy ${text}`, "aria-label": `Copy ${text}` });
+  btn.innerHTML = '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>';
+  btn.addEventListener("click", e => { e.stopPropagation(); copyText(String(text)); });
+  return el("span", { class: "copyable" }, el("span", {}, display ?? text), btn);
+}
+const COPY_COLUMNS = new Set(["designation", "main_id", "source_id", "target_name", "obs_id", "pl_name", "hostname",
+  "catalog", "oid", "element", "parameter"]);
+
 const jsonOpts = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 const fmt = (v, d = 4) => typeof v === "number" ? (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-3 && v !== 0) ? v.toExponential(3) : +v.toFixed(d)) : v;
@@ -42,6 +70,7 @@ function showTab(name) {
   if (name === "submissions") loadSubmissions();
   if (name === "settings") loadSettings();
   if (name === "needs" && !needsLoaded) loadNeeds();
+  if (name === "motion") loadFrameList();
 }
 $$(".sidebar button[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 
@@ -53,9 +82,12 @@ const state = { file: null, hdu: null, pick: null };
 function setTarget(t) {
   state.pick = { ...(state.pick || {}), ...t };
   const chip = $("#target-chip");
+  const coords = `${t.ra.toFixed(6)} ${t.dec >= 0 ? "+" : ""}${t.dec.toFixed(6)}`;
   fill(chip, el("span", { class: "label" }, "Target"),
-    el("strong", {}, t.name || `${t.ra.toFixed(4)}, ${t.dec >= 0 ? "+" : ""}${t.dec.toFixed(4)}`),
-    t.name ? el("span", { class: "muted" }, `${t.ra.toFixed(4)}, ${t.dec.toFixed(4)}`) : null);
+    t.name ? el("strong", {}, copyable(t.name)) : null,
+    el("span", { class: t.name ? "muted" : "" }, copyable(coords)));
+  const zf = $("#ztf-form");
+  if (zf) { zf.ra.value = t.ra.toFixed(6); zf.dec.value = t.dec.toFixed(6); }
   chip.classList.remove("hidden");
 }
 
@@ -123,7 +155,7 @@ function renderHeader() {
   t.replaceChildren(el("tr", {}, el("th", {}, "Keyword"), el("th", {}, "Value"), el("th", {}, "Comment")));
   for (const c of state.hdu.header) {
     if (q && !c.key.includes(q) && !String(c.value).toUpperCase().includes(q)) continue;
-    t.append(el("tr", {}, el("td", {}, c.key), el("td", {}, c.value), el("td", { class: "muted" }, c.comment)));
+    t.append(el("tr", {}, el("td", {}, c.key), el("td", {}, c.value === "" || c.value === null ? "" : copyable(String(c.value))), el("td", { class: "muted" }, c.comment)));
   }
   for (const line of state.hdu.history) {
     if (!q || "HISTORY".includes(q)) t.append(el("tr", {}, el("td", {}, "HISTORY"), el("td", { colspan: 2 }, line)));
@@ -182,7 +214,7 @@ $("#fits-image").addEventListener("click", async e => {
   const parts = [el("span", {}, `Pixel ${(x + 1).toFixed(1)}, ${(y + 1).toFixed(1)}`)];
   if (p.value !== undefined) parts.push(el("span", {}, `Value ${fmt(p.value)}`));
   if (p.ra !== undefined) {
-    parts.push(el("strong", {}, p.hms));
+    parts.push(el("strong", {}, copyable(p.hms)), copyable(`${p.ra.toFixed(6)} ${p.dec.toFixed(6)}`));
     setTarget({
       ra: p.ra, dec: p.dec, name: null,
       time: kf["DATE-OBS"] || (kf["MJD-OBS"] ? String(kf["MJD-OBS"]) : ""),
@@ -271,6 +303,8 @@ const countLabel = d => d.object ? "" : `${(d.rows || []).length} result${(d.row
 
 const PREFERRED = {
   simbad: ["main_id", "otype", "V", "sep_arcsec", "ra", "dec"],
+  alerts_ztf: ["oid", "class", "probability", "detections", "last_mjd", "first_mjd"],
+  alerts_lsst: ["oid", "class", "probability", "detections", "last_mjd", "first_mjd"],
   gaia: ["source_id", "sep_arcsec", "phot_g_mean_mag", "bp_rp", "parallax", "pmra", "pmdec", "phot_variable_flag"],
   mast: ["obs_collection", "instrument_name", "filters", "target_name", "t_exptime", "dataproduct_type", "dataURL"],
 };
@@ -287,6 +321,15 @@ function resultTable(data, sourceId) {
       const v = r[c];
       if (typeof v === "string" && /^https:\/\//.test(v)) return el("td", {}, el("a", { href: v, target: "_blank", rel: "noopener" }, "open"));
       if (typeof v === "string" && v.startsWith("mast:")) return el("td", {}, el("a", { href: `https://mast.stsci.edu/api/v0.1/Download/file?uri=${encodeURIComponent(v)}`, target: "_blank", rel: "noopener" }, "download"));
+      if (COPY_COLUMNS.has(c) && v !== null && v !== undefined && v !== "") {
+        const cell = el("td", {}, copyable(String(v).replace(/\s+/g, " ").trim()));
+        if (c === "oid" && (sourceId === "alerts_ztf" || sourceId === "alerts_lsst")) {
+          const view = el("button", { type: "button", class: "mini" }, "View stamps");
+          view.addEventListener("click", () => openAlert(sourceId === "alerts_ztf" ? "ztf" : "lsst", String(v)));
+          cell.append(view);
+        }
+        return cell;
+      }
       return el("td", {}, v === null || v === undefined ? "" : fmt(v));
     })));
   }
@@ -294,7 +337,7 @@ function resultTable(data, sourceId) {
 }
 
 function smallBodyCard(d) {
-  const box = el("div", { class: "smallbody" }, el("h3", {}, d.object.fullname));
+  const box = el("div", { class: "smallbody" }, el("h3", {}, copyable(d.object.fullname)));
   dl(box.appendChild(el("dl", { class: "facts" })), {
     Kind: d.object.kind, "Orbit class": d.object.orbit_class && d.object.orbit_class.name,
     "Near-Earth object": d.object.neo ? "Yes" : "No", "Potentially hazardous": d.object.pha ? "Yes" : "No",
@@ -624,6 +667,11 @@ function needTable(feed, data) {
     const report = el("button", { type: "button" }, "Report observations");
     report.addEventListener("click", () => openMpcFor(r.designation, feed.id === "scout" ? "trkSub" : "provID"));
     const actions = [report];
+    if (feed.id === "scout") {
+      const track = el("button", { type: "button" }, "Track");
+      track.addEventListener("click", () => trackScout(r.designation));
+      actions.push(track);
+    }
     if (feed.id === "esa_risk") {
       const orbit = el("button", { type: "button" }, "Orbit");
       orbit.addEventListener("click", () => {
@@ -635,7 +683,7 @@ function needTable(feed, data) {
       actions.push(orbit);
     }
     t.append(el("tr", { class: r.impact_rating > 0 || r.torino > 0 ? "flag" : "" },
-      cols.map(([k]) => el("td", {}, r[k] === null || r[k] === undefined ? "" : fmt(r[k]))),
+      cols.map(([k]) => el("td", {}, k === "designation" ? copyable(r[k]) : (r[k] === null || r[k] === undefined ? "" : fmt(r[k])))),
       el("td", { class: "actions" }, actions)));
   }
   return el("div", { class: "scroll" }, t);
@@ -669,6 +717,214 @@ async function loadNeeds() {
   }
 }
 $("#needs-refresh").addEventListener("click", loadNeeds);
+
+/* ---------------------------------------------------------------- motion */
+const blinkState = { token: null, frames: [], index: 0, timer: null, playing: true, marks: {}, shape: [1, 1] };
+
+async function loadFrameList(checkIds = []) {
+  const list = $("#frame-list");
+  const files = await api("/api/fits");
+  const prior = new Set([...$$("input:checked", list).map(i => i.value), ...checkIds]);
+  fill(list, files.length ? files.map(f => el("label", { class: "check" },
+    el("input", { type: "checkbox", value: f.id, checked: prior.has(f.id) }),
+    el("span", {}, el("strong", {}, f.name), el("small", { class: "muted" }, f.uploaded.slice(0, 16).replace("T", " "))))) :
+    [el("p", { class: "muted small" }, "No FITS files yet. Open some in Observe, or fetch ZTF frames above.")]);
+}
+
+async function startBlink(ids) {
+  const status = $(".blink-status");
+  if (ids.length < 2) { status.textContent = "Tick at least two frames."; return; }
+  status.textContent = "Aligning frames…";
+  try {
+    const b = await api("/api/blink", jsonOpts("POST", { ids }));
+    Object.assign(blinkState, { token: b.token, frames: b.frames, index: 0, marks: {}, shape: b.shape });
+    status.textContent = b.skipped.length ? `Skipped: ${b.skipped.join("; ")}` : `${b.frames.length} frames aligned.`;
+    $("#blink-empty").classList.add("hidden");
+    $("#alert-panel").classList.add("hidden");
+    $("#blink-player").classList.remove("hidden");
+    $("#bp-slider").max = b.frames.length - 1;
+    // Preload every frame so playback is smooth.
+    b.frames.forEach((_, i) => { new Image().src = frameUrl(i, false); new Image().src = frameUrl(i, true); });
+    renderMeasurements();
+    showFrame(0);
+    setPlaying(true);
+  } catch (err) { status.textContent = err.message; }
+}
+
+const frameUrl = (i, diff) => `/api/blink/${blinkState.token}/${i}.png?diff=${diff}`;
+
+function showFrame(i) {
+  const n = blinkState.frames.length;
+  blinkState.index = ((i % n) + n) % n;
+  const f = blinkState.frames[blinkState.index];
+  $("#bp-img").src = frameUrl(blinkState.index, $("#bp-diff").checked);
+  $("#bp-slider").value = blinkState.index;
+  fill($("#bp-label"), `${blinkState.index + 1}/${n}`, el("span", {}, ` · ${f.time ? f.time.replace("T", " ").slice(0, 19) : "no time"} · `), f.name);
+  drawMarks();
+}
+
+function setPlaying(on) {
+  blinkState.playing = on;
+  clearInterval(blinkState.timer);
+  $("#bp-play").textContent = on ? "Pause" : "Play";
+  if (on) blinkState.timer = setInterval(() => showFrame(blinkState.index + 1), 1100 - 100 * $("#bp-speed").value);
+}
+
+function drawMarks() {
+  const box = $("#bp-marks");
+  const [ny, nx] = blinkState.shape;
+  fill(box, Object.entries(blinkState.marks).map(([i, m]) => el("div", {
+    class: `mark ${+i === blinkState.index ? "current" : ""}`,
+    style: `left:${(m.x + 0.5) / nx * 100}%;top:${(1 - (m.y + 0.5) / ny) * 100}%`,
+    title: `Frame ${+i + 1}`,
+  })));
+}
+
+$("#bp-play").addEventListener("click", () => setPlaying(!blinkState.playing));
+$("#bp-prev").addEventListener("click", () => { setPlaying(false); showFrame(blinkState.index - 1); });
+$("#bp-next").addEventListener("click", () => { setPlaying(false); showFrame(blinkState.index + 1); });
+$("#bp-slider").addEventListener("input", e => { setPlaying(false); showFrame(+e.target.value); });
+$("#bp-speed").addEventListener("input", () => { if (blinkState.playing) setPlaying(true); });
+$("#bp-diff").addEventListener("change", () => showFrame(blinkState.index));
+$("#blink-start").addEventListener("click", () => startBlink($$("#frame-list input:checked").map(i => i.value)));
+document.addEventListener("keydown", e => {
+  if (!$("#motion").classList.contains("active") || !blinkState.token || e.target.matches("input, textarea, select")) return;
+  if (e.key === " ") { e.preventDefault(); setPlaying(!blinkState.playing); }
+  if (e.key === "ArrowRight") { setPlaying(false); showFrame(blinkState.index + 1); }
+  if (e.key === "ArrowLeft") { setPlaying(false); showFrame(blinkState.index - 1); }
+});
+
+$("#bp-img").addEventListener("click", async e => {
+  setPlaying(false);
+  const r = e.currentTarget.getBoundingClientRect();
+  const [ny, nx] = blinkState.shape;
+  const x = (e.clientX - r.left) / r.width * nx - 0.5, y = (1 - (e.clientY - r.top) / r.height) * ny - 0.5;
+  const i = blinkState.index;
+  const p = await api(`/api/blink/${blinkState.token}/${i}/locate?x=${x.toFixed(2)}&y=${y.toFixed(2)}`);
+  blinkState.marks[i] = { x, y, ...p };
+  drawMarks();
+  renderMeasurements();
+  if (i < blinkState.frames.length - 1) setTimeout(() => showFrame(i + 1), 250);  // step on to the next frame
+});
+
+function renderMeasurements() {
+  const marks = Object.entries(blinkState.marks).sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+  $("#measure-panel").classList.toggle("hidden", !marks.length);
+  const t = $("#measure-table");
+  fill(t, el("tr", {}, ["Frame", "Time (UTC)", "RA", "Dec", ""].map(h => el("th", {}, h))),
+    marks.map(m => {
+      const del = el("button", { type: "button", class: "mini" }, "Remove");
+      del.addEventListener("click", () => {
+        const k = Object.keys(blinkState.marks).find(k => blinkState.marks[k] === m);
+        delete blinkState.marks[k]; drawMarks(); renderMeasurements();
+      });
+      return el("tr", {}, el("td", {}, m.frame), el("td", {}, m.time || "unknown"),
+        el("td", {}, copyable(m.ra.toFixed(6))), el("td", {}, copyable(m.dec.toFixed(6))), el("td", {}, del));
+    }));
+  // Apparent motion between the first and last mark.
+  const rate = $("#measure-rate");
+  if (marks.length >= 2 && marks[0].time && marks.at(-1).time) {
+    const a = marks[0], b = marks.at(-1);
+    const dt = (Date.parse(b.time) - Date.parse(a.time)) / 60000;
+    const dra = (b.ra - a.ra) * Math.cos(a.dec * Math.PI / 180) * 3600, ddec = (b.dec - a.dec) * 3600;
+    const dist = Math.hypot(dra, ddec);
+    const pa = (Math.atan2(dra, ddec) * 180 / Math.PI + 360) % 360;
+    rate.textContent = dt > 0 ? `Moved ${dist.toFixed(1)}″ in ${dt.toFixed(1)} min: ${(dist / dt).toFixed(2)}″/min towards position angle ${pa.toFixed(0)}°.${dist / dt > 0.05 ? "" : " That's very slow; it may be a star or noise."}` : "";
+  } else rate.textContent = "";
+}
+
+$("#measure-clear").addEventListener("click", () => { blinkState.marks = {}; drawMarks(); renderMeasurements(); });
+$("#measure-mpc").addEventListener("click", () => {
+  const marks = Object.entries(blinkState.marks).sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+  const desig = $("#measure-desig").value.trim() || "NEW0001";
+  showTab("submit");
+  pickKind("mpc");
+  const list = $("#form-host .obs-list");
+  list.replaceChildren();
+  for (const m of marks) {
+    const row = addRow(list);
+    row.querySelector("[name=designation]").value = desig;
+    row.querySelector("[name=obs_time]").value = (m.time || "").replace("Z", "");
+    row.querySelector("[name=ra]").value = m.ra.toFixed(6);
+    row.querySelector("[name=dec]").value = m.dec.toFixed(6);
+  }
+  toast(`${marks.length} positions added to the MPC form`);
+});
+
+$("#ztf-form").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target, status = $(".ztf-status");
+  fill(status, el("span", { class: "spinner" }), " Searching the ZTF archive and downloading frames…");
+  try {
+    const res = await api("/api/ztf/fetch", jsonOpts("POST", { ra: f.ra.value, dec: f.dec.value, count: Number(f.count.value),
+      size_arcmin: Number(f.size.value), same_night: f.same_night.checked }));
+    status.textContent = `Got ${res.files.length} frames (${res.available_epochs} public exposures cover this spot).`;
+    await loadFrameList(res.files.map(x => x.id));
+    $$("#frame-list input").forEach(i => { i.checked = res.files.some(x => x.id === i.value); });
+    refreshRecent();
+    startBlink(res.files.map(x => x.id));
+  } catch (err) { status.textContent = err.message; }
+});
+
+async function trackScout(tdes) {
+  showTab("motion");
+  const panel = $("#track-panel");
+  panel.classList.remove("hidden");
+  fill(panel, el("h3", {}, "Track ", copyable(tdes)), el("p", { class: "loading" }, el("span", { class: "spinner" }), "Asking JPL Scout for the predicted path…"));
+  try {
+    const d = await api(`/api/needs/scout/${encodeURIComponent(tdes)}/ephemeris?hours=24&step=60`);
+    const now = d.rows[0];
+    if (now) setTarget({ ra: now.ra, dec: now.dec, name: tdes, time: "", instrument: "", object: tdes, file: "" });
+    const t = el("table", { class: "data" }, el("tr", {}, ["Time (UTC)", "RA", "Dec", "Speed ″/min", "V", "± ′"].map(h => el("th", {}, h))),
+      d.rows.map(r => el("tr", {}, el("td", {}, (r.time || "").slice(5, 16)), el("td", {}, copyable(r.ra.toFixed(4))),
+        el("td", {}, copyable(r.dec.toFixed(4))), el("td", {}, fmt(r.rate_arcsec_min, 2)), el("td", {}, fmt(r.vmag, 1)),
+        el("td", {}, fmt(r.sigma_arcmin, 1)))));
+    const close = el("button", { type: "button", class: "mini" }, "Close");
+    close.addEventListener("click", () => panel.classList.add("hidden"));
+    fill(panel, el("h3", {}, "Track ", copyable(tdes), close),
+      el("p", { class: "muted small" }, "Predicted from Earth's centre. The target is set to the position now; ± is the 1-sigma uncertainty."),
+      el("div", { class: "scroll short" }, t));
+  } catch (err) { panel.append(el("p", { class: "error-text" }, err.message)); }
+}
+
+async function openAlert(survey, oid) {
+  showTab("motion");
+  setPlaying(false);
+  const panel = $("#alert-panel");
+  $("#blink-empty").classList.add("hidden");
+  $("#blink-player").classList.add("hidden");
+  panel.classList.remove("hidden");
+  fill(panel, el("h3", {}, `${survey === "ztf" ? "ZTF" : "Rubin"} alert `, copyable(oid)), el("p", { class: "loading" }, el("span", { class: "spinner" }), "Loading detections…"));
+  try {
+    const d = await api(`/api/alerts/${survey}/${encodeURIComponent(oid)}/detections`);
+    const rows = d.rows.filter(r => r.has_stamp !== false);
+    if (!rows.length) { fill(panel, el("h3", {}, oid), el("p", { class: "muted" }, "No detections with images.")); return; }
+    let i = rows.length - 1;
+    const stamps = el("div", { class: "stamps" });
+    const label = el("div", { class: "mono" });
+    const slider = el("input", { type: "range", min: 0, max: rows.length - 1, value: i });
+    const show = () => {
+      const r = rows[i];
+      const mjdToIso = m => new Date((m - 40587) * 86400000).toISOString().slice(0, 19).replace("T", " ");
+      fill(label, `${i + 1}/${rows.length} · ${r.mjd ? mjdToIso(r.mjd) : ""} UTC · ${r.band || ""} ${r.mag != null ? r.mag.toFixed(2) + " mag" : ""}`,
+        r.known_asteroid ? el("span", { class: "warn-text" }, ` · known asteroid ${r.known_asteroid}`) : null);
+      fill(stamps, ["science", "template", "difference"].map(k => el("figure", {},
+        el("img", { src: `/api/alerts/${survey}/${encodeURIComponent(oid)}/${r.id}/${k}.png`, alt: `${k} stamp` }),
+        el("figcaption", {}, { science: "New image", template: "Reference", difference: "Difference" }[k]))));
+      slider.value = i;
+    };
+    slider.addEventListener("input", () => { i = +slider.value; show(); });
+    const prev = el("button", { type: "button" }, "◀"), next = el("button", { type: "button" }, "▶");
+    prev.addEventListener("click", () => { i = Math.max(0, i - 1); show(); });
+    next.addEventListener("click", () => { i = Math.min(rows.length - 1, i + 1); show(); });
+    const back = el("button", { type: "button" }, "Back to blink");
+    back.addEventListener("click", () => { panel.classList.add("hidden"); $(blinkState.token ? "#blink-player" : "#blink-empty").classList.remove("hidden"); });
+    fill(panel, el("div", { class: "player-bar" }, el("h3", {}, `${survey === "ztf" ? "ZTF" : "Rubin"} alert `, copyable(oid)), prev, next, label, back),
+      stamps, slider,
+      el("p", { class: "muted small" }, "Each detection's new image, the reference image of the same spot, and the difference between them. Step through to see it change over time."));
+    show();
+  } catch (err) { panel.append(el("p", { class: "error-text" }, err.message)); }
+}
 
 /* --------------------------------------------------------------- updates */
 function showUpdate(info, target) {
