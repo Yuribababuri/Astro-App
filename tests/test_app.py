@@ -550,3 +550,14 @@ def test_appearance_settings(client):
     assert r["appearance"] == {"theme": "custom", "accent": "#ff8800", "stars": True, "twinkle": False, "glass": 100}
     r = client.put("/api/settings", json={"appearance": {"theme": "bogus", "accent": "red"}}).json()
     assert r["appearance"]["theme"] == "custom" and r["appearance"]["accent"] == "#ff8800"
+
+
+def test_mpc_temporary_designation_limit(client):
+    form = {"observatory_code": "X12", "submitter_name": "Y", "contact_email": "y@example.org", "observers": ["Y"],
+            "measurers": ["Y"], "telescope_aperture_m": 0.4, "observations": [{"designation": "YurUnd001", "obs_time": "2026-12-20T03:00:00", "ra": "10", "dec": "10"}]}
+    r = client.post("/api/submissions/mpc", json=form)
+    assert r.status_code == 422 and "1 to 8" in r.text
+    form["observations"][0]["designation"] = "YurUnd01"
+    assert client.post("/api/submissions/mpc", json=form).status_code == 200
+    form["observations"][0].update(designation="2024 AB123", designation_type="provID")
+    assert client.post("/api/submissions/mpc", json=form).status_code == 200

@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from astropy.time import Time
-from pydantic import BaseModel, Field, field_validator
+import re
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .emailer import valid_address
 from .lookups import parse_coord
@@ -70,6 +72,17 @@ class MpcObservation(BaseModel):
     band: str | None = "G"
     ast_cat: str = "Gaia3"
     remarks: str | None = None
+
+    @model_validator(mode="after")
+    def _designation(self):
+        self.designation = self.designation.strip()
+        if not self.designation:
+            raise ValueError("enter a designation")
+        if self.designation_type == "trkSub" and not re.fullmatch(r"[-A-Za-z0-9_]{1,8}", self.designation):
+            # ADES schema: trkSub is at most 8 letters, digits, '-' or '_'.
+            raise ValueError(f"temporary designation '{self.designation}' must be 1 to 8 letters or digits "
+                             "(the MPC rejects longer ones)")
+        return self
 
 
 class MpcForm(Contact):

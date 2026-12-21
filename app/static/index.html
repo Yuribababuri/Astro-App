@@ -142,7 +142,7 @@
         <h3>Measured positions</h3>
         <table id="measure-table" class="data"></table>
         <div class="row">
-          <label class="field">Designation<input id="measure-desig" placeholder="your temporary ID, e.g. YV0001"></label>
+          <label class="field">Designation<input id="measure-desig" maxlength="8" pattern="[-A-Za-z0-9_]{1,8}" title="Up to 8 letters or digits" placeholder="up to 8 letters/digits, e.g. YV0001"></label>
           <button id="measure-mpc" type="button" class="primary">Send to MPC form</button>
           <button id="measure-clear" type="button">Clear marks</button>
         </div>
@@ -258,7 +258,7 @@
 </template>
 <template id="tpl-mpc-obs">
 <div class="obs-row">
-  <label>Designation<input name="designation" required placeholder="temporary ID or 2024 AB1"></label>
+  <label>Designation<input name="designation" required placeholder="temporary ID (max 8) or 2024 AB1"></label>
   <label>Type<select name="designation_type"><option value="trkSub">New (temporary ID)</option><option value="provID">Provisional</option><option value="permID">Numbered</option></select></label>
   <label>Time UTC (mid-exposure)<input name="obs_time" required placeholder="2026-12-20T03:14:15.926"></label>
   <label>RA<input name="ra" required></label>
