@@ -276,6 +276,7 @@ class _Resp:
 def test_update_check(client, monkeypatch):
     from app import updater
     monkeypatch.setattr(updater.httpx, "get", lambda *a, **k: _Resp(_release("v9.0.0")))
+    monkeypatch.setattr(updater, "UPDATE_REPO", "")
     assert client.get("/api/update/check").status_code == 502  # no repo configured
     client.put("/api/settings", json={"update_repo": "owner/repo"})
     info = client.get("/api/update/check").json()

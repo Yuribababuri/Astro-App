@@ -31,8 +31,9 @@ mail program.
 
 ### Updates
 
-Releases are published on GitHub. Under **Settings → Updates**, set the
-repository (`owner/name`). The app checks for a newer release at start-up,
+Releases are published on GitHub at
+[Yuribababuri/Astro-App](https://github.com/Yuribababuri/Astro-App/releases)
+(change it under **Settings → Updates** if the project moves). The app checks for a newer release at start-up,
 downloads the build for your system, checks it against GitHub's SHA-256
 checksum, then closes, swaps in the new version (keeping the old one as a
 `.previous` backup) and reopens. Your files and settings are stored separately
