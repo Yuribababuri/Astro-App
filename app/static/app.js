@@ -377,7 +377,8 @@ $("#explore-form").addEventListener("submit", async e => {
 
 async function initExplore() {
   [agencies, userSettings] = await Promise.all([api("/api/sources"), api("/api/settings")]);
-  applyAppearance(userSettings.appearance || {});
+  try { applyAppearance(userSettings.appearance || {}); }
+  catch (err) { console.error("appearance", err); }  // looks are optional; never block the app
   $("#explore-form").radius.value = userSettings.default_radius_arcsec;
   renderAgencies();
 }
@@ -694,11 +695,20 @@ function needTable(feed, data) {
 async function loadNeeds() {
   needsLoaded = true;
   const host = $("#needs-list");
-  const feeds = await api("/api/needs");
+  let feeds;
+  try {
+    await submitReady;  // the agency forms must be loaded before the buttons can name them
+    feeds = await api("/api/needs");
+  } catch (err) {
+    needsLoaded = false;  // try again next time the page is opened
+    fill(host, el("p", { class: "error-text" }, `Couldn't load the list: ${err.message}`));
+    return;
+  }
   host.replaceChildren();
   for (const f of feeds) {
     const body = el("div", { class: "need-body" });
-    const submit = el("button", { type: "button", class: "primary" }, f.submit === "general" ? "Write a report" : `Open ${destinations[f.submit].agency} form`);
+    const dest = destinations[f.submit];
+    const submit = el("button", { type: "button", class: "primary" }, f.submit === "general" || !dest ? "Write a report" : `Open ${dest.agency} form`);
     submit.addEventListener("click", () => { showTab("submit"); pickKind(f.submit); });
     host.append(el("section", { class: "panel need" },
       el("header", {},
@@ -1152,8 +1162,9 @@ $("#settings-updates").addEventListener("submit", async e => {
 });
 $("#check-updates").addEventListener("click", () => checkUpdates(false));
 
+const submitReady = initSubmit();
 (async function init() {
-  await Promise.all([initExplore(), initSubmit(), refreshRecent()]);
+  await Promise.all([initExplore(), submitReady, refreshRecent()]);
   $("#app-version").textContent = appConfig.version;
   if (userSettings.auto_check_updates && userSettings.update_repo) checkUpdates(true);
 })();

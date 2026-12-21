@@ -40,7 +40,11 @@ async def local_only(request: Request, call_next):
             return resp
         if not secrets.compare_digest(request.cookies.get("astro_session", ""), SESSION_TOKEN):
             return PlainTextResponse("Open the app from its desktop window.", status_code=403)
-    return await call_next(request)
+    resp = await call_next(request)
+    # The window keeps its storage between runs, so make sure it never shows
+    # a stale page or script from an older version after an update.
+    resp.headers.setdefault("Cache-Control", "no-cache")
+    return resp
 
 
 def _fits(fid: str) -> tuple[str, bytes]:
