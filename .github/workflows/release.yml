@@ -37,6 +37,7 @@ jobs:
   build:
     needs: test
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, platform: windows }
@@ -75,6 +76,8 @@ jobs:
 
   release:
     needs: [test, build]
+    # Publish whatever platforms built, so one stuck runner does not hold up the rest.
+    if: ${{ always() && needs.test.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
