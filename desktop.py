@@ -132,7 +132,10 @@ def main() -> None:
         window = webview.create_window(TITLE, url, width=1440, height=920, min_size=(1024, 680),
                                        background_color="#05070d")
         app.state.quit = window.destroy  # lets the updater close the app before swapping files
-        webview.start()
+        from app.paths import data_dir
+
+        # Keep browser storage between runs (pywebview is private by default).
+        webview.start(private_mode=False, storage_path=str(data_dir() / "webview"))
     except Exception:  # no native toolkit available: use a browser window instead
         import traceback
 

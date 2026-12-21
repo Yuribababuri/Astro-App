@@ -10,6 +10,7 @@
 </head>
 <body>
 <div class="sky" aria-hidden="true"></div>
+<canvas id="starfield" aria-hidden="true"></canvas>
 <div class="shell">
 <aside class="sidebar">
   <div class="brand">
@@ -186,6 +187,17 @@
 <section id="settings" class="tab">
   <header class="page-head"><div><h1>Settings</h1><p>Stored on this computer only.</p></div></header>
   <div class="settings-grid">
+    <form id="settings-appearance" class="panel">
+      <h3>Appearance</h3>
+      <div class="theme-swatches" id="theme-swatches"></div>
+      <div class="appearance-row">
+        <label class="appearance-row">Custom colour <input type="color" name="accent" value="#7ea6ff"></label>
+      </div>
+      <label class="field">Glass <span class="appearance-row"><span class="muted small">Clear</span><input type="range" class="glass" name="glass" min="0" max="100"><span class="muted small">Frosted</span></span></label>
+      <label class="check"><input type="checkbox" name="stars"><span>Show stars</span></label>
+      <label class="check"><input type="checkbox" name="twinkle"><span>Twinkling and shooting stars</span></label>
+      <span class="saved muted"></span>
+    </form>
     <form id="settings-sources" class="panel">
       <h3>Data sources</h3>
       <p class="muted">Choose the agencies and archives the app searches.</p>

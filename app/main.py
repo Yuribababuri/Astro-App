@@ -416,6 +416,7 @@ class SettingsUpdate(BaseModel):
     enabled_sources: list[str] | None = None
     update_repo: str | None = None
     auto_check_updates: bool | None = None
+    appearance: dict | None = None
     default_radius_arcsec: float | None = None
     smtp: dict | None = None
     smtp_password: str | None = None

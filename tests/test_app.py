@@ -520,3 +520,12 @@ def test_alerts_ztf(client, monkeypatch):
     assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
     assert calls[-1][1]["type"] == "difference" and calls[-1][1]["format"] == "fits"
     assert client.get("/api/alerts/xyz/1/detections").status_code == 502
+
+
+def test_appearance_settings(client):
+    s = client.get("/api/settings").json()["appearance"]
+    assert s["theme"] == "nebula" and s["stars"] is True
+    r = client.put("/api/settings", json={"appearance": {"theme": "custom", "accent": "#FF8800", "glass": 150, "twinkle": False}}).json()
+    assert r["appearance"] == {"theme": "custom", "accent": "#ff8800", "stars": True, "twinkle": False, "glass": 100}
+    r = client.put("/api/settings", json={"appearance": {"theme": "bogus", "accent": "red"}}).json()
+    assert r["appearance"]["theme"] == "custom" and r["appearance"]["accent"] == "#ff8800"

@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 
 from .paths import data_dir
 from .sources import ALL_SOURCE_IDS
 
+THEMES = ("nebula", "aurora", "supernova", "solar", "ocean", "custom")
 KEYRING_SERVICE = "AstroResearchAssistant-smtp"
 DEFAULTS = {
     "enabled_sources": ALL_SOURCE_IDS,
     "default_radius_arcsec": 60,
     "update_repo": "",
+    "appearance": {"theme": "nebula", "accent": "#7ea6ff", "stars": True, "twinkle": True, "glass": 60},
     "auto_check_updates": True,
     "smtp": {"host": "", "port": 587, "user": "", "from": "", "tls": "starttls"},
 }
@@ -32,8 +35,9 @@ def load() -> dict:
         stored = json.loads(_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         stored = {}
-    s.update({k: v for k, v in stored.items() if k in DEFAULTS and k != "smtp"})
+    s.update({k: v for k, v in stored.items() if k in DEFAULTS and k not in ("smtp", "appearance")})
     s["smtp"].update(stored.get("smtp", {}))
+    s["appearance"].update(stored.get("appearance", {}))
     s["enabled_sources"] = [x for x in s["enabled_sources"] if x in ALL_SOURCE_IDS]
     return s
 
@@ -48,6 +52,17 @@ def save(new: dict, smtp_password: str | None = None) -> dict:
         s["update_repo"] = str(new["update_repo"]).strip().strip("/")
     if "auto_check_updates" in new:
         s["auto_check_updates"] = bool(new["auto_check_updates"])
+    if "appearance" in new:
+        a = new["appearance"]
+        if a.get("theme") in THEMES:
+            s["appearance"]["theme"] = a["theme"]
+        if isinstance(a.get("accent"), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", a["accent"]):
+            s["appearance"]["accent"] = a["accent"].lower()
+        for k in ("stars", "twinkle"):
+            if k in a:
+                s["appearance"][k] = bool(a[k])
+        if "glass" in a:
+            s["appearance"]["glass"] = max(0, min(100, int(a["glass"])))
     if "smtp" in new:
         allowed = {"host", "port", "user", "from", "tls"}
         s["smtp"].update({k: v for k, v in new["smtp"].items() if k in allowed})

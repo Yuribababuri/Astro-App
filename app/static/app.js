@@ -377,6 +377,7 @@ $("#explore-form").addEventListener("submit", async e => {
 
 async function initExplore() {
   [agencies, userSettings] = await Promise.all([api("/api/sources"), api("/api/settings")]);
+  applyAppearance(userSettings.appearance || {});
   $("#explore-form").radius.value = userSettings.default_radius_arcsec;
   renderAgencies();
 }
@@ -393,6 +394,7 @@ async function loadSettings() {
   const m = $("#settings-email"), smtp = userSettings.smtp;
   for (const k of ["host", "port", "tls", "user", "from"]) m.elements[k].value = smtp[k] ?? "";
   m.password.value = "";
+  renderAppearanceSettings();
   const u = $("#settings-updates");
   u.update_repo.value = userSettings.update_repo || "";
   u.auto_check_updates.checked = !!userSettings.auto_check_updates;
@@ -925,6 +927,165 @@ async function openAlert(survey, oid) {
     show();
   } catch (err) { panel.append(el("p", { class: "error-text" }, err.message)); }
 }
+
+/* ------------------------------------------------------------ appearance */
+const THEMES = {
+  nebula:    { name: "Nebula",    accent: [126, 166, 255], accent2: [169, 139, 255], btn: ["#5b7fff", "#8a6bff"], nebA: [126, 90, 255], nebB: [40, 140, 255], space: "#04060c" },
+  aurora:    { name: "Aurora",    accent: [94, 234, 190],  accent2: [72, 170, 255],  btn: ["#10b39a", "#3b82f6"], nebA: [40, 200, 150], nebB: [60, 100, 255], space: "#030a0c" },
+  supernova: { name: "Supernova", accent: [255, 150, 110], accent2: [255, 95, 150],  btn: ["#f26b1d", "#e11d62"], nebA: [255, 90, 60],  nebB: [160, 40, 140], space: "#0b0507" },
+  solar:     { name: "Solar",     accent: [255, 205, 110], accent2: [255, 150, 80],  btn: ["#e8950c", "#e2580c"], nebA: [255, 170, 60], nebB: [140, 70, 20],  space: "#0a0704" },
+  ocean:     { name: "Deep ocean", accent: [90, 200, 255], accent2: [80, 120, 255],  btn: ["#0e9fe0", "#4f46e5"], nebA: [30, 120, 220], nebB: [20, 60, 160],  space: "#02060d" },
+};
+
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+function rgbToHex(c) { return "#" + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join(""); }
+function shiftHue([r, g, b], deg) {
+  // Rotate hue in RGB space (good enough for picking a partner colour).
+  const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), k = (1 - c) / 3, q = Math.sqrt(1 / 3) * s;
+  return [r * (c + k) + g * (k - q) + b * (k + q), r * (k + q) + g * (c + k) + b * (k - q), r * (k - q) + g * (k + q) + b * (c + k)];
+}
+const scale = (c, f) => c.map(v => v * f);
+
+function themeColours(a) {
+  if (a.theme !== "custom") return THEMES[a.theme] || THEMES.nebula;
+  const acc = hexToRgb(a.accent || "#7ea6ff"), acc2 = shiftHue(acc, 40);
+  return { accent: acc, accent2: acc2, btn: [rgbToHex(scale(acc, 0.78)), rgbToHex(scale(acc2, 0.78))],
+    nebA: acc2, nebB: shiftHue(acc, -50), space: rgbToHex(scale(acc, 0.025)) };
+}
+
+let appearance = { theme: "nebula", accent: "#7ea6ff", stars: true, twinkle: true, glass: 60 };
+
+function applyAppearance(a) {
+  appearance = { ...appearance, ...a };
+  const t = themeColours(appearance), root = document.documentElement.style;
+  const rgb = c => c.map(Math.round).join(", ");
+  root.setProperty("--accent-rgb", rgb(t.accent));
+  root.setProperty("--accent2-rgb", rgb(t.accent2));
+  root.setProperty("--btn-a", t.btn[0]);
+  root.setProperty("--btn-b", t.btn[1]);
+  root.setProperty("--nebula-a-rgb", rgb(t.nebA));
+  root.setProperty("--nebula-b-rgb", rgb(t.nebB));
+  root.setProperty("--space", t.space);
+  const g = appearance.glass / 100;
+  root.setProperty("--glass-alpha", (0.82 - 0.5 * g).toFixed(2));   // more frosted = more see-through, more blur
+  root.setProperty("--glass-blur", `${Math.round(4 + 22 * g)}px`);
+  starfield.configure(appearance.stars, appearance.twinkle, t.accent);
+}
+
+const starfield = (() => {
+  const canvas = $("#starfield"), ctx = canvas.getContext("2d");
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let stars = [], shooting = null, enabled = true, twinkle = true, tint = [180, 200, 255], raf = 0, last = 0, nextShot = 0;
+
+  function resize() {
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const count = Math.min(420, Math.round(innerWidth * innerHeight / 3800));
+    stars = Array.from({ length: count }, () => {
+      const kind = Math.random();
+      return {
+        x: Math.random() * innerWidth, y: Math.random() * innerHeight,
+        r: Math.random() < 0.92 ? 0.3 + Math.random() * 0.9 : 1.2 + Math.random() * 0.8,
+        a: 0.25 + Math.random() * 0.65,
+        speed: 0.4 + Math.random() * 1.8, phase: Math.random() * Math.PI * 2,
+        colour: kind < 0.7 ? [255, 255, 255] : kind < 0.85 ? [200, 215, 255] : kind < 0.95 ? [255, 236, 210] : tint,
+      };
+    });
+    draw(performance.now());
+  }
+
+  function draw(now) {
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
+    if (!enabled) return;
+    const t = now / 1000;
+    for (const s of stars) {
+      const tw = twinkle && !reduceMotion ? 0.55 + 0.45 * Math.sin(t * s.speed + s.phase) : 0.8;
+      const alpha = s.a * tw;
+      ctx.fillStyle = `rgba(${s.colour[0]},${s.colour[1]},${s.colour[2]},${alpha})`;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+      if (s.r > 1.2 && alpha > 0.45) {           // bright stars get a soft glow and spikes
+        const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 5);
+        g.addColorStop(0, `rgba(${s.colour.join(",")},${alpha * 0.35})`); g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, s.r * 5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = `rgba(${s.colour.join(",")},${alpha * 0.25})`; ctx.lineWidth = 0.6;
+        ctx.beginPath(); ctx.moveTo(s.x - s.r * 6, s.y); ctx.lineTo(s.x + s.r * 6, s.y);
+        ctx.moveTo(s.x, s.y - s.r * 6); ctx.lineTo(s.x, s.y + s.r * 6); ctx.stroke();
+      }
+    }
+    if (shooting) {
+      const p = (now - shooting.start) / shooting.dur;
+      if (p >= 1) shooting = null;
+      else {
+        const x = shooting.x + shooting.dx * p, y = shooting.y + shooting.dy * p;
+        const g = ctx.createLinearGradient(x, y, x - shooting.dx * 0.18, y - shooting.dy * 0.18);
+        const fade = Math.sin(Math.PI * p);
+        g.addColorStop(0, `rgba(255,255,255,${0.9 * fade})`); g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.strokeStyle = g; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - shooting.dx * 0.18, y - shooting.dy * 0.18); ctx.stroke();
+      }
+    }
+  }
+
+  function loop(now) {
+    raf = requestAnimationFrame(loop);
+    if (now - last < 33) return;   // about 30 frames a second is plenty for twinkling
+    last = now;
+    if (!shooting && now > nextShot) {
+      if (nextShot) shooting = { x: Math.random() * innerWidth * 0.8, y: Math.random() * innerHeight * 0.4,
+        dx: 260 + Math.random() * 240, dy: 120 + Math.random() * 140, start: now, dur: 900 };
+      nextShot = now + 9000 + Math.random() * 16000;
+    }
+    draw(now);
+  }
+
+  function update() {
+    cancelAnimationFrame(raf);
+    if (enabled && twinkle && !reduceMotion && !document.hidden) raf = requestAnimationFrame(loop);
+    else draw(performance.now());
+  }
+
+  addEventListener("resize", resize);
+  document.addEventListener("visibilitychange", update);
+  return {
+    configure(on, tw, accent) { enabled = on; twinkle = tw; tint = accent.map(Math.round); if (!stars.length) resize(); update(); },
+  };
+})();
+
+function renderAppearanceSettings() {
+  const f = $("#settings-appearance");
+  fill($("#theme-swatches"), [...Object.entries(THEMES), ["custom", { name: "Custom" }]].map(([id, t]) => {
+    const c = id === "custom" ? themeColours({ theme: "custom", accent: appearance.accent }) : t;
+    const b = el("button", { type: "button", class: `swatch ${appearance.theme === id ? "active" : ""}` },
+      el("span", { class: "chip-preview", style: `background: linear-gradient(135deg, ${c.btn[0]}, ${c.btn[1]})` }), t.name);
+    b.addEventListener("click", () => { applyAppearance({ theme: id }); renderAppearanceSettings(); saveAppearance(); });
+    return b;
+  }));
+  f.accent.value = appearance.accent;
+  f.glass.value = appearance.glass;
+  f.stars.checked = appearance.stars;
+  f.twinkle.checked = appearance.twinkle;
+  f.twinkle.disabled = !appearance.stars;
+}
+
+let saveTimer;
+function saveAppearance() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    userSettings = await api("/api/settings", jsonOpts("PUT", { appearance }));
+    flash($("#settings-appearance"), "Saved");
+  }, 400);
+}
+
+$("#settings-appearance").addEventListener("input", e => {
+  const f = e.currentTarget, n = e.target.name;
+  if (n === "accent") applyAppearance({ theme: "custom", accent: f.accent.value });
+  else if (n === "glass") applyAppearance({ glass: Number(f.glass.value) });
+  else if (n === "stars" || n === "twinkle") applyAppearance({ stars: f.stars.checked, twinkle: f.twinkle.checked });
+  renderAppearanceSettings();
+  saveAppearance();
+});
+$("#settings-appearance").addEventListener("submit", e => e.preventDefault());
 
 /* --------------------------------------------------------------- updates */
 function showUpdate(info, target) {
