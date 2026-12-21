@@ -23,4 +23,5 @@ coll = COLLECT(exe, a.binaries, a.datas, name=APP)
 
 if sys.platform == "darwin":
     app = BUNDLE(coll, name=f"{APP}.app", bundle_identifier="org.astroresearch.assistant",
+                 icon="packaging/icon.png",
                  info_plist={"NSHighResolutionCapable": True})
