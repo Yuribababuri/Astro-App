@@ -19,6 +19,23 @@ import webbrowser
 TITLE = "Astro Research Assistant"
 
 
+def _ensure_streams() -> None:
+    """Windowed builds (no console) start with sys.stdout/stderr set to None,
+    which breaks anything that writes or checks isatty(). Send output to a log
+    file in the data folder instead."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    from app.paths import data_dir
+
+    log_dir = data_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = open(log_dir / "app.log", "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = log
+    if sys.stderr is None:
+        sys.stderr = log
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -32,7 +49,9 @@ def start_server(port: int):
 
     updater.cleanup()
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    # log_config=None: keep uvicorn from installing its colour console formatter,
+    # which fails when there is no console.
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -58,6 +77,7 @@ def open_fallback_window(url: str) -> None:
 
 
 def main() -> None:
+    _ensure_streams()
     token = secrets.token_urlsafe(24)
     os.environ["ASTRO_TOKEN"] = token
     port = int(os.environ.get("ASTRO_PORT") or free_port())

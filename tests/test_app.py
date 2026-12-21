@@ -380,3 +380,23 @@ Num/des.       Name     | Diameter | VI Max date/time | IP max | PS max | TS | V
     assert [x["designation"] for x in r["rows"]] == ["29075 1950DA", "2023VD3"]
     assert r["rows"][1]["diameter_estimated"] and r["rows"][1]["diameter_m"] == 14
     assert client.get("/api/needs/tns").status_code == 404
+
+
+def test_engine_starts_without_console(tmp_path):
+    """Windowed builds have no stdout/stderr; the engine must still start (v0.2.0 crashed)."""
+    import subprocess, sys, textwrap
+    code = textwrap.dedent(f"""
+        import os, sys, urllib.request
+        os.environ["ASTRO_DATA_DIR"] = {str(tmp_path)!r}
+        sys.stdout = None; sys.stderr = None
+        import desktop
+        desktop._ensure_streams()
+        port = desktop.free_port()
+        srv = desktop.start_server(port)
+        status = urllib.request.urlopen(f"http://127.0.0.1:{{port}}/static/style.css").status
+        srv.should_exit = True
+        os._exit(0 if status == 200 else 1)
+    """)
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(__import__("pathlib").Path(__file__).parents[1]), timeout=60)
+    assert r.returncode == 0
+    assert (tmp_path / "logs" / "app.log").exists()
