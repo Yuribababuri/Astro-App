@@ -36,6 +36,24 @@ def _ensure_streams() -> None:
         sys.stderr = log
 
 
+def unblock_downloaded_files() -> None:
+    """Windows tags files unzipped from a browser download with a 'Mark of the
+    Web' (a hidden Zone.Identifier stream). .NET then refuses to load the
+    bundled DLLs that the native window needs. Remove the tag from our own
+    install folder before the window toolkit loads."""
+    if not (sys.platform.startswith("win") and getattr(sys, "frozen", False)):
+        return
+    from pathlib import Path
+
+    root = Path(sys.executable).resolve().parent
+    for f in root.rglob("*"):
+        if f.suffix.lower() in (".dll", ".exe", ".pyd"):
+            try:
+                os.remove(f"{f}:Zone.Identifier")
+            except OSError:
+                pass
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -66,14 +84,32 @@ def start_server(port: int):
     raise RuntimeError("The analysis engine did not start.")
 
 
-def open_fallback_window(url: str) -> None:
-    """No pywebview: open a chromeless Edge/Chrome window, else the default browser."""
+def _browser_candidates():
     for name in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium", "chromium-browser"):
         exe = shutil.which(name)
         if exe:
-            subprocess.Popen([exe, f"--app={url}", "--window-size=1440,920"])
-            return
+            yield exe
+    if sys.platform.startswith("win"):
+        for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+            if base:
+                for rel in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+                    p = os.path.join(base, rel)
+                    if os.path.exists(p):
+                        yield p
+
+
+def open_fallback_window(url: str):
+    """No native window: open a chromeless Edge/Chrome window with its own
+    profile (so it runs as its own process we can wait on), else the default
+    browser. Returns the process, or None if it can't be tracked."""
+    from app.paths import data_dir
+
+    profile = data_dir() / "browser-window"
+    for exe in _browser_candidates():
+        return subprocess.Popen([exe, f"--app={url}", "--window-size=1440,920",
+                                 f"--user-data-dir={profile}", "--no-first-run"])
     webbrowser.open(url)
+    return None
 
 
 def main() -> None:
@@ -88,23 +124,28 @@ def main() -> None:
         while not server.should_exit:
             time.sleep(0.5)
         return
+    unblock_downloaded_files()
     try:
         import webview
-    except ImportError:
-        open_fallback_window(url)
-        print(f"{TITLE} is running. Close this window to quit.")
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            pass
-    else:
         from app.main import app
 
         window = webview.create_window(TITLE, url, width=1440, height=920, min_size=(1024, 680),
                                        background_color="#05070d")
         app.state.quit = window.destroy  # lets the updater close the app before swapping files
         webview.start()
+    except Exception:  # no native toolkit available: use a browser window instead
+        import traceback
+
+        traceback.print_exc()
+        proc = open_fallback_window(url)
+        try:
+            if proc is not None:
+                proc.wait()  # quit when the app window is closed
+            else:
+                while True:
+                    time.sleep(1)
+        except KeyboardInterrupt:
+            pass
     server.should_exit = True
     os._exit(0)
 
