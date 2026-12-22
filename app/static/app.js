@@ -903,8 +903,15 @@ $("#bp-img").addEventListener("click", async e => {
 });
 
 function renderMeasurements() {
-  const marks = Object.entries(blinkState.marks).sort((a, b) => a[0] - b[0]).map(([, m]) => m);
+  const marked = Object.entries(blinkState.marks).sort((a, b) => a[0] - b[0]);
+  const marks = marked.map(([, m]) => m);
   $("#measure-panel").classList.toggle("hidden", !marks.length);
+  // The MPC only takes positions from your own telescope, under your own code.
+  const survey = marked.map(([i]) => (blinkState.frames[i] || {}).survey).find(Boolean);
+  $("#measure-mpc").disabled = !!survey;
+  fill($("#measure-note"), survey
+    ? `These frames are ${survey.name} survey images (MPC code ${survey.code}), so the MPC won't accept these positions from you: it only takes measurements from your own telescope, under your own observatory code. Use them to find and plan follow-up, then image the object yourself and report those positions.`
+    : "Report at least 3 positions per night from your own images, under the MPC observatory code assigned to your site.");
   const t = $("#measure-table");
   fill(t, el("tr", {}, ["Frame", "Time (UTC)", "RA", "Dec", ""].map(h => el("th", {}, h))),
     marks.map(m => {

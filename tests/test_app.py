@@ -561,3 +561,12 @@ def test_mpc_temporary_designation_limit(client):
     assert client.post("/api/submissions/mpc", json=form).status_code == 200
     form["observations"][0].update(designation="2024 AB123", designation_type="provID")
     assert client.post("/api/submissions/mpc", json=form).status_code == 200
+
+
+def test_survey_frames_are_flagged():
+    from astropy.io import fits
+    from app import blink
+    h = fits.Header({"TELESCOP": "Palomar 48-inch (ZTF)"})
+    assert blink.survey_of(h)["code"] == "I41"
+    assert blink.survey_of(fits.Header(), "ztf_zr_2026.fits")["name"] == "Zwicky Transient Facility"
+    assert blink.survey_of(fits.Header({"TELESCOP": "Celestron C11"}), "m42.fits") is None

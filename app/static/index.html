@@ -146,6 +146,7 @@
           <button id="measure-mpc" type="button" class="primary">Send to MPC form</button>
           <button id="measure-clear" type="button">Clear marks</button>
         </div>
+        <p id="measure-note" class="muted small"></p>
         <p id="measure-rate" class="muted small"></p>
       </div>
     </div>
@@ -237,7 +238,7 @@
 <form class="sub-form" data-kind="mpc">
   <h2>Minor Planet Center: astrometry report</h2>
   <fieldset><legend>Observatory and team</legend>
-    <label>MPC observatory code<input name="observatory_code" required maxlength="4" placeholder="e.g. 568"></label>
+    <label>MPC observatory code<input name="observatory_code" required maxlength="4" placeholder="the code the MPC assigned to your site"></label>
     <label>Submitter name<input name="submitter_name" required></label>
     <label>Institution<input name="submitter_institution"></label>
     <label>Your email<input name="contact_email" type="email" required></label>

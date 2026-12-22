@@ -79,6 +79,20 @@ def _render(arr: np.ndarray, stretch: str, limits=None) -> bytes:
     return buf.getvalue()
 
 
+# Public survey images belong to the survey's own observatory. Positions
+# measured on them can't be reported to the MPC under someone else's code.
+SURVEYS = {"ZTF": ("Zwicky Transient Facility", "I41"), "PS1": ("Pan-STARRS", "F51"), "LSST": ("Rubin Observatory", "X05"),
+           "RUBIN": ("Rubin Observatory", "X05"), "ATLAS": ("ATLAS", "T05"), "CATALINA": ("Catalina Sky Survey", "G96")}
+
+
+def survey_of(header, name: str = "") -> dict | None:
+    text = " ".join(str(header.get(k, "")) for k in ("TELESCOP", "INSTRUME", "ORIGIN", "SURVEY")).upper() + " " + name.upper()
+    for key, (label, code) in SURVEYS.items():
+        if key in text:
+            return {"name": label, "code": code}
+    return None
+
+
 def build(frames: list[tuple[str, str, bytes]], stretch: str = "asinh") -> dict:
     """frames: (id, name, raw FITS bytes). Returns a session description."""
     if len(frames) < 2:
@@ -86,7 +100,8 @@ def build(frames: list[tuple[str, str, bytes]], stretch: str = "asinh") -> dict:
     loaded = []
     for fid, name, raw in frames:
         img, w, header = _first_image(raw)
-        loaded.append({"id": fid, "name": name, "img": img, "wcs": w, "time": frame_time(header)})
+        loaded.append({"id": fid, "name": name, "img": img, "wcs": w, "time": frame_time(header),
+                       "survey": survey_of(header, name)})
     # Oldest first, so playback runs forward in time.
     loaded.sort(key=lambda f: f["time"] or "9999")
     ref = loaded[0]
@@ -137,7 +152,8 @@ def build(frames: list[tuple[str, str, bytes]], stretch: str = "asinh") -> dict:
     return {
         "token": token,
         "shape": [int(xs.shape[0]), int(xs.shape[1])],
-        "frames": [{"index": i, "id": f["id"], "name": f["name"], "time": f["time"]} for i, f in enumerate(aligned)],
+        "frames": [{"index": i, "id": f["id"], "name": f["name"], "time": f["time"], "survey": f.get("survey")}
+                   for i, f in enumerate(aligned)],
         "skipped": skipped,
     }
 
